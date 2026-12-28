@@ -1,4 +1,3 @@
-
 name: Build Official OpenWrt x86_64
 
 on:
@@ -21,40 +20,83 @@ permissions:
 
 jobs:
   build:
-    name: Build OpenWrt Firmware
+    name: Build Latest Official OpenWrt
     runs-on: ubuntu-24.04
 
     steps:
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # 2. Validate parameters
       - name: Check build parameters
         env:
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           if ! [[ "$ROOTFS_SIZE" =~ ^[0-9]+$ ]]; then
             echo "ERROR: Size must be an integer."
             exit 1
           fi
 
-          if [ "$ROOTFS_SIZE" -lt 512 ] || [ "$ROOTFS_SIZE" -gt 32768 ]; then
+          if (( ROOTFS_SIZE < 512 || ROOTFS_SIZE > 32768 )); then
             echo "ERROR: Size must be between 512 and 32768 MB."
             exit 1
           fi
 
           echo "Root partition size: ${ROOTFS_SIZE} MB"
 
-      - name: Download official ImageBuilder
+      # 3. Detect latest official stable version
+      - name: Get latest official OpenWrt stable version
+        id: version
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          VERSION="25.12.7"
+          sudo apt-get update
+          sudo apt-get install -y jq
 
-          URL="https://downloads.openwrt.org/releases/${VERSION}/targets/x86/64/openwrt-imagebuilder-${VERSION}-x86-64.Linux-x86_64.tar.zst"
+          API_URL="https://api.github.com/repos/openwrt/openwrt/releases/latest"
 
-          wget -O imagebuilder.tar.zst "$URL"
+          curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: OpenWrt-GitHub-Builder" \
+            "$API_URL" \
+            -o latest-release.json
+
+          TAG=$(jq -r '.tag_name // empty' latest-release.json)
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Invalid stable release tag: $TAG"
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+
+          echo "Latest official stable version: $VERSION"
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # 4. Download matching official ImageBuilder
+      - name: Download official ImageBuilder
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FILE="openwrt-imagebuilder-${VERSION}-x86-64.Linux-x86_64.tar.zst"
+
+          URL="https://downloads.openwrt.org/releases/${VERSION}/targets/x86/64/${FILE}"
+
+          echo "Downloading:"
+          echo "$URL"
+
+          curl -fL --retry 3 --retry-delay 5 \
+            "$URL" \
+            -o imagebuilder.tar.zst
 
           mkdir -p imagebuilder
 
@@ -62,44 +104,98 @@ jobs:
             -C imagebuilder \
             --strip-components=1
 
-      - name: Build firmware
+          echo "ImageBuilder downloaded successfully."
+
+      # 5. Build official OpenWrt firmware
+      - name: Build OpenWrt firmware
         env:
+          VERSION: ${{ steps.version.outputs.version }}
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
           INCLUDE_DOCKER: ${{ inputs.include_docker }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           cd imagebuilder
 
           PACKAGES="luci luci-i18n-base-zh-cn luci-ssl kmod-ixgbe ethtool curl wget-ssl ca-bundle"
 
-          if [ "$INCLUDE_DOCKER" = "true" ]; then
+          if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES dockerd docker containerd runc"
           fi
 
-          echo "================================"
-          echo "Official OpenWrt 25.12.7"
+          echo "======================================"
+          echo "Official OpenWrt Firmware Builder"
+          echo "OpenWrt version: $VERSION"
           echo "Architecture: x86_64"
           echo "Filesystem: EXT4"
+          echo "BIOS: Enabled"
+          echo "UEFI: Enabled"
           echo "Root partition: ${ROOTFS_SIZE} MB"
-          echo "Packages: ${PACKAGES}"
-          echo "================================"
+          echo "Docker: $INCLUDE_DOCKER"
+          echo "Packages: $PACKAGES"
+          echo "======================================"
 
           make image \
             ROOTFS_PARTSIZE="$ROOTFS_SIZE" \
-            ROOTFS_FILESYSTEM="ext4" \
             PACKAGES="$PACKAGES"
 
-      - name: List firmware files
+      # 6. Verify BIOS and UEFI images
+      - name: Verify firmware images
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+        shell: bash
         run: |
-          echo "Build output:"
-          find imagebuilder/bin/targets/x86/64 \
-            -maxdepth 1 -type f -printf '%f %s bytes\n'
+          set -euo pipefail
 
+          OUT="imagebuilder/bin/targets/x86/64"
+
+          BIOS="$OUT/generic-ext4-combined.img.gz"
+          UEFI="$OUT/generic-ext4-combined-efi.img.gz"
+
+          echo "Checking BIOS image..."
+          test -s "$BIOS"
+
+          echo "Checking UEFI image..."
+          test -s "$UEFI"
+
+          echo "Both firmware images exist."
+
+          cat > "$OUT/BUILD-INFO.txt" <<EOF
+          OpenWrt version: $VERSION
+          Architecture: x86_64
+          Filesystem: EXT4
+          BIOS: Enabled
+          UEFI: Enabled
+          Root partition size: ${ROOTFS_SIZE} MB
+          Build date: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
+          EOF
+
+          cd "$OUT"
+
+          sha256sum \
+            generic-ext4-combined.img.gz \
+            generic-ext4-combined-efi.img.gz \
+            generic-ext4-rootfs.img.gz \
+            > SHA256SUMS-custom.txt
+
+          echo "======================================"
+          echo "Firmware build completed!"
+          echo "======================================"
+
+          ls -lh
+
+      # 7. Upload firmware artifacts
       - name: Upload firmware
         uses: actions/upload-artifact@v5
         with:
-          name: OpenWrt-25.12.7-x86_64
-          path: imagebuilder/bin/targets/x86/64/
+          name: OpenWrt-${{ steps.version.outputs.version }}-x86_64-EXT4
+          path: |
+            imagebuilder/bin/targets/x86/64/generic-ext4-combined.img.gz
+            imagebuilder/bin/targets/x86/64/generic-ext4-combined-efi.img.gz
+            imagebuilder/bin/targets/x86/64/generic-ext4-rootfs.img.gz
+            imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
+            imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
           if-no-files-found: error
           retention-days: 14
