@@ -1,0 +1,104 @@
+name: Build Official OpenWrt x86_64
+
+on:
+  workflow_dispatch:
+    inputs:
+      rootfs_size:
+        description: "Root partition size in MB (512-32768)"
+        required: true
+        type: string
+        default: "2048"
+
+      include_docker:
+        description: "Install Docker"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build OpenWrt Firmware
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check build parameters
+        env:
+          ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+        run: |
+          set -e
+
+          if ! [[ "$ROOTFS_SIZE" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Size must be an integer."
+            exit 1
+          fi
+
+          if [ "$ROOTFS_SIZE" -lt 512 ] || [ "$ROOTFS_SIZE" -gt 32768 ]; then
+            echo "ERROR: Size must be between 512 and 32768 MB."
+            exit 1
+          fi
+
+          echo "Root partition size: ${ROOTFS_SIZE} MB"
+
+      - name: Download official ImageBuilder
+        run: |
+          set -e
+
+          VERSION="25.12.7"
+
+          URL="https://downloads.openwrt.org/releases/${VERSION}/targets/x86/64/openwrt-imagebuilder-${VERSION}-x86-64.Linux-x86_64.tar.zst"
+
+          wget -O imagebuilder.tar.zst "$URL"
+
+          mkdir -p imagebuilder
+
+          tar --zstd -xf imagebuilder.tar.zst \
+            -C imagebuilder \
+            --strip-components=1
+
+      - name: Build firmware
+        env:
+          ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+          INCLUDE_DOCKER: ${{ inputs.include_docker }}
+        run: |
+          set -e
+
+          cd imagebuilder
+
+          PACKAGES="luci luci-i18n-base-zh-cn luci-ssl kmod-ixgbe ethtool curl wget-ssl ca-bundle"
+
+          if [ "$INCLUDE_DOCKER" = "true" ]; then
+            PACKAGES="$PACKAGES dockerd docker containerd runc"
+          fi
+
+          echo "================================"
+          echo "Official OpenWrt 25.12.7"
+          echo "Architecture: x86_64"
+          echo "Filesystem: EXT4"
+          echo "Root partition: ${ROOTFS_SIZE} MB"
+          echo "Packages: ${PACKAGES}"
+          echo "================================"
+
+          make image \
+            ROOTFS_PARTSIZE="$ROOTFS_SIZE" \
+            ROOTFS_FILESYSTEM="ext4" \
+            PACKAGES="$PACKAGES"
+
+      - name: List firmware files
+        run: |
+          echo "Build output:"
+          find imagebuilder/bin/targets/x86/64 \
+            -maxdepth 1 -type f -printf '%f %s bytes\n'
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-25.12.7-x86_64
+          path: imagebuilder/bin/targets/x86/64/
+          if-no-files-found: error
+          retention-days: 14
