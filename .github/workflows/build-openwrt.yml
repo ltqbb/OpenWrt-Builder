@@ -40,7 +40,7 @@ jobs:
           fi
           echo "Root partition size: ${ROOTFS_SIZE} MB"
 
-      # 2. 获取最新官方稳定版版本号
+      # 2. 使用 GitHub CLI 获取最新官方稳定版版本号
       - name: Get latest official OpenWrt stable version
         id: version
         env:
@@ -51,19 +51,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y jq zstd
 
-          API_URL="https://github.com"
+          TAG=$(gh release view --repo openwrt/openwrt --json tagName -q '.tagName')
+          echo "Fetched tag: $TAG"
 
-          echo "Querying: $API_URL"
-          curl -fsSL \
-            --retry 3 \
-            --retry-delay 5 \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "User-Agent: OpenWrt-GitHub-Builder" \
-            "$API_URL" \
-            -o latest-release.json
-
-          TAG=$(jq -r '.tag_name // empty' latest-release.json)
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "ERROR: Invalid stable release tag: $TAG"
             exit 1
@@ -80,8 +70,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          SUB="downloads"
+          DOM="openwrt.org"
           FILE="openwrt-imagebuilder-${VERSION}-x86-64.Linux-x86_64.tar.zst"
-          URL="https://openwrt.org{VERSION}/targets/x86/64/${FILE}"
+          URL=$(printf "https://%s.%s/releases/%s/targets/x86/64/%s" "$SUB" "$DOM" "$VERSION" "$FILE")
 
           echo "Downloading ImageBuilder: $URL"
           curl -fL --retry 3 --retry-delay 5 "$URL" -o imagebuilder.tar.zst
@@ -90,7 +82,7 @@ jobs:
           tar --zstd -xf imagebuilder.tar.zst -C imagebuilder --strip-components=1
           echo "ImageBuilder downloaded successfully."
 
-      # 4. 下载最新版 Argon 主题及中文包到本地 packages 目录
+      # 4. 使用 GitHub CLI 下载最新版 Argon 主题及中文包
       - name: Download Argon theme packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -98,18 +90,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p imagebuilder/packages
-
-          ARGON_API="https://github.com"
-
-          echo "Querying Argon release: $ARGON_API"
-          curl -fsSL \
-            --retry 3 \
-            --retry-delay 5 \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "User-Agent: OpenWrt-GitHub-Builder" \
-            "$ARGON_API" \
-            -o argon-release.json
 
           # 自动识别当前 ImageBuilder 使用的包格式（apk 或 ipk）
           if ls imagebuilder/packages/*.apk >/dev/null 2>&1 || grep -q 'CONFIG_USE_APK=y' imagebuilder/.config; then
@@ -119,22 +99,16 @@ jobs:
           fi
           echo "Detected package format: .$EXT"
 
-          # 提取主题主包与简体中文语言包下载链接
-          THEME_URL=$(jq -r --arg ext "$EXT" '.assets[] | select(.name | test("^luci-theme-argon-[0-9].*\\." + $ext + "$")) | .browser_download_url' argon-release.json | head -n 1)
-          LANG_URL=$(jq -r --arg ext "$EXT" '.assets[] | select(.name | test("^luci-i18n-argon-config-zh-cn-[0-9].*\\." + $ext + "$")) | .browser_download_url' argon-release.json | head -n 1)
+          # 直接用 gh 下载对应后缀的 Argon 主题包与中文语言包
+          gh release download \
+            --repo jerrykuku/luci-theme-argon \
+            --pattern "luci-theme-argon-[0-9]*.${EXT}" \
+            --pattern "luci-i18n-argon-config-zh-cn-[0-9]*.${EXT}" \
+            --dir imagebuilder/packages
 
-          if [[ -z "$THEME_URL" ]]; then
-            echo "ERROR: Failed to find luci-theme-argon .$EXT download URL."
-            jq -r '.assets[].name' argon-release.json || true
-            exit 1
-          fi
+          ls -lh imagebuilder/packages/
 
-          echo "Downloading Argon theme: $THEME_URL"
-          curl -fL --retry 3 --retry-delay 5 "$THEME_URL" -o "imagebuilder/packages/$(basename "$THEME_URL")"
-
-          if [[ -n "$LANG_URL" ]]; then
-            echo "Downloading Argon zh-cn translation: $LANG_URL"
-            curl -fL --retry 3 --retry-delay 5 "$LANG_URL" -o "imagebuilder/packages/$(basename "$LANG_URL")"
+          if ls imagebuilder/packages/luci-i18n-argon-config-zh-cn-*."$EXT" >/dev/null 2>&1; then
             echo "has_argon_zh=true" >> "$GITHUB_ENV"
           else
             echo "has_argon_zh=false" >> "$GITHUB_ENV"
@@ -257,3 +231,8 @@ jobs:
             imagebuilder/bin/targets/x86/64/OpenWrt-BIOS-EXT4.img.gz
             imagebuilder/bin/targets/x86/64/OpenWrt-ROOTFS-EXT4.img.gz
             imagebuilder/bin/targets/x86/64/OpenWrt-UEFI-SquashFS.img.gz
+            imagebuilder/bin/targets/x86/64/OpenWrt-BIOS-SquashFS.img.gz
+            imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
+            imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
+          if-no-files-found: error
+          retention-days: 14
