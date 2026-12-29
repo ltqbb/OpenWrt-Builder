@@ -1,3 +1,4 @@
+
 name: Build Official OpenWrt x86_64
 
 on:
@@ -8,6 +9,7 @@ on:
         required: true
         type: string
         default: "2048"
+
       include_docker:
         description: "Install Docker and Dockerman"
         required: true
@@ -19,210 +21,480 @@ permissions:
 
 jobs:
   build:
-    name: Build Latest Official OpenWrt
+    name: Build Latest Official OpenWrt x86_64
     runs-on: ubuntu-24.04
 
     steps:
-      # 1. 校验输入参数
+      # 1. 检查构建参数
       - name: Check build parameters
+        shell: bash
         env:
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
-        shell: bash
         run: |
           set -euo pipefail
+
           if ! [[ "$ROOTFS_SIZE" =~ ^[0-9]+$ ]]; then
-            echo "ERROR: Size must be an integer."
+            echo "ERROR: Rootfs size must be an integer."
             exit 1
           fi
+
           if (( ROOTFS_SIZE < 512 || ROOTFS_SIZE > 32768 )); then
-            echo "ERROR: Size must be between 512 and 32768 MB."
+            echo "ERROR: Rootfs size must be between 512 and 32768 MB."
             exit 1
           fi
+
           echo "Root partition size: ${ROOTFS_SIZE} MB"
 
-      # 2. 获取最新官方稳定版版本号
+      # 2. 获取官方最新稳定版
       - name: Get latest official OpenWrt stable version
         id: version
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
+
           sudo apt-get update
-          sudo apt-get install -y jq zstd
+          sudo apt-get install -y curl jq zstd
 
-          TAG=$(gh release view --repo openwrt/openwrt --json tagName -q '.tagName')
-          echo "Fetched tag: $TAG"
+          echo "Checking official OpenWrt download website..."
 
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "ERROR: Invalid stable release tag: $TAG"
+          HTML=$(curl -fsSL --retry 3 \
+            https://downloads.openwrt.org/)
+
+          VERSIONS=$(printf '%s' "$HTML" |
+            grep -oE 'releases/[0-9]+\.[0-9]+\.[0-9]+/' |
+            sed -E 's#releases/([^/]+)/#\1#' |
+            sort -Vu)
+
+          VERSION=$(printf '%s\n' "$VERSIONS" | tail -n 1)
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Cannot identify official stable version."
             exit 1
           fi
 
-          VERSION="${TAG#v}"
-          echo "Latest official stable version: $VERSION"
+          echo "Official latest stable version: $VERSION"
+
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       # 3. 下载官方 ImageBuilder
       - name: Download official ImageBuilder
+        shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        shell: bash
         run: |
           set -euo pipefail
-          SUB="downloads"
-          DOM="openwrt.org"
-          FILE="openwrt-imagebuilder-${VERSION}-x86-64.Linux-x86_64.tar.zst"
-          URL=$(printf "https://%s.%s/releases/%s/targets/x86/64/%s" "$SUB" "$DOM" "$VERSION" "$FILE")
 
-          echo "Downloading ImageBuilder: $URL"
-          curl -fL --retry 3 --retry-delay 5 "$URL" -o imagebuilder.tar.zst
+          BASE="https://downloads.openwrt.org/releases/${VERSION}/targets/x86/64"
+
+          FILE="openwrt-imagebuilder-${VERSION}-x86-64.Linux-x86_64.tar.zst"
+
+          echo "Downloading: $FILE"
+
+          curl -fL --retry 5 --retry-delay 5 \
+            "$BASE/$FILE" \
+            -o imagebuilder.tar.zst
+
+          curl -fL --retry 5 \
+            "$BASE/sha256sums" \
+            -o official-sha256sums
+
+          EXPECTED=$(grep -E "[[:space:]]${FILE}$" \
+            official-sha256sums | head -n 1 | awk '{print $1}')
+
+          if [[ -z "$EXPECTED" ]]; then
+            echo "ERROR: Official SHA256 not found."
+            exit 1
+          fi
+
+          echo "$EXPECTED  imagebuilder.tar.zst" |
+            sha256sum -c -
 
           mkdir -p imagebuilder
-          tar --zstd -xf imagebuilder.tar.zst -C imagebuilder --strip-components=1
-          echo "ImageBuilder downloaded successfully."
 
-      # 4. 下载最新版 Argon 主题及中文包
-      - name: Download Argon theme packages
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          tar --zstd -xf imagebuilder.tar.zst \
+            -C imagebuilder \
+            --strip-components=1
+
+          echo "ImageBuilder downloaded and verified."
+
+      # 4. 检查 ImageBuilder
+      - name: Check ImageBuilder configuration
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p imagebuilder/packages
 
-          # 自动识别当前 ImageBuilder 使用的包格式（apk 或 ipk）
-          if ls imagebuilder/packages/*.apk >/dev/null 2>&1 || grep -q 'CONFIG_USE_APK=y' imagebuilder/.config; then
-            EXT="apk"
-          else
-            EXT="ipk"
-          fi
-          echo "Detected package format: .$EXT"
+          cd imagebuilder
 
-          # 下载对应后缀的 Argon 主题主包与简体中文语言包
-          gh release download \
-            --repo jerrykuku/luci-theme-argon \
-            --pattern "luci-theme-argon-[0-9]*.${EXT}" \
-            --pattern "luci-i18n-argon-config-zh-cn-[0-9]*.${EXT}" \
-            --dir imagebuilder/packages
+          test -f Makefile
+          test -f .config
 
-          ls -lh imagebuilder/packages/
+          echo "ImageBuilder configuration:"
+          grep -E 'CONFIG_TARGET_ARCH_PACKAGES|CONFIG_TARGET_BOARD' \
+            .config || true
 
-          if ls imagebuilder/packages/luci-i18n-argon-config-zh-cn-*."$EXT" >/dev/null 2>&1; then
-            echo "has_argon_zh=true" >> "$GITHUB_ENV"
-          else
-            echo "has_argon_zh=false" >> "$GITHUB_ENV"
-          fi
+          echo "Checking available profiles..."
 
-      # 5. 配置默认简体中文语言与 Argon 主题
-      - name: Configure default LuCI language and Argon theme
+          make info
+
+      # 5. 配置默认简体中文
+      - name: Configure default Chinese language
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p imagebuilder/files/etc/config
+
           cat > imagebuilder/files/etc/config/luci <<'EOF'
           config core 'main'
-          	option lang 'zh_cn'
-          	option mediaurlbase '/luci-static/argon'
-          	option resourcebase '/luci-static/resources'
+              option lang 'zh_cn'
+              option resourcebase '/luci-static/resources'
           EOF
-          echo "LuCI default language (zh_cn) and theme (argon) configured."
 
-      # 6. 检查文件系统支持
-      - name: Check ImageBuilder filesystem support
+          echo "Default LuCI language: Simplified Chinese"
+
+      # 6. 配置 Argon 自动安装程序
+      - name: Configure automatic Argon installation
         shell: bash
         run: |
           set -euo pipefail
-          cd imagebuilder
-          grep -q '^CONFIG_TARGET_ROOTFS_EXT4FS=y' .config || { echo "ERROR: EXT4 not enabled"; exit 1; }
-          grep -q '^CONFIG_TARGET_ROOTFS_SQUASHFS=y' .config || { echo "ERROR: SquashFS not enabled"; exit 1; }
-          echo "EXT4 & SquashFS support: verified"
 
-      # 7. 编译 OpenWrt 固件
+          mkdir -p imagebuilder/files/usr/bin
+          mkdir -p imagebuilder/files/etc/init.d
+          mkdir -p imagebuilder/files/etc/uci-defaults
+
+          # Argon installer
+          cat > imagebuilder/files/usr/bin/argon-firstboot-install <<'EOF'
+          #!/bin/sh
+
+          LOG="/tmp/argon-install.log"
+          API="https://api.github.com/repos/jerrykuku/luci-theme-argon/releases/latest"
+
+          exec >> "$LOG" 2>&1
+
+          echo "================================"
+          echo "Argon automatic installation"
+          echo "================================"
+
+          # Already installed?
+          if apk info -e luci-theme-argon >/dev/null 2>&1; then
+              echo "Argon is already installed."
+              uci set luci.main.lang='zh_cn'
+              uci set luci.main.mediaurlbase='/luci-static/argon'
+              uci commit luci
+              exit 0
+          fi
+
+          mkdir -p /tmp/argon-install
+
+          # Wait for Internet connection.
+          for attempt in $(seq 1 12); do
+              if curl -fsSL --connect-timeout 10 \
+                  "$API" -o /tmp/argon-install/release.json; then
+                  break
+              fi
+
+              echo "Waiting for network: $attempt/12"
+              sleep 10
+          done
+
+          if [ ! -s /tmp/argon-install/release.json ]; then
+              echo "ERROR: Cannot access GitHub API."
+              exit 1
+          fi
+
+          THEME_URL=""
+          LANG_URL=""
+
+          for URL in $(jsonfilter -i /tmp/argon-install/release.json \
+              -e '@.assets[*].browser_download_url'); do
+
+              case "$URL" in
+                  *luci-theme-argon-*.apk)
+                      THEME_URL="$URL"
+                      ;;
+                  *luci-i18n-argon-config-zh-cn-*.apk)
+                      LANG_URL="$URL"
+                      ;;
+              esac
+          done
+
+          if [ -z "$THEME_URL" ] || [ -z "$LANG_URL" ]; then
+              echo "ERROR: Argon APK assets not found."
+              exit 1
+          fi
+
+          echo "Downloading latest Argon packages..."
+
+          curl -fL --retry 3 "$THEME_URL" \
+              -o /tmp/argon-install/theme.apk
+
+          curl -fL --retry 3 "$LANG_URL" \
+              -o /tmp/argon-install/language.apk
+
+          echo "Updating official package indexes..."
+
+          apk update
+
+          echo "Installing Argon..."
+
+          apk add --allow-untrusted \
+              /tmp/argon-install/theme.apk \
+              /tmp/argon-install/language.apk
+
+          uci set luci.main.lang='zh_cn'
+          uci set luci.main.mediaurlbase='/luci-static/argon'
+          uci commit luci
+
+          rm -rf /tmp/argon-install
+
+          echo "Argon installation completed."
+          EOF
+
+          chmod 755 imagebuilder/files/usr/bin/argon-firstboot-install
+
+          # Init service
+          cat > imagebuilder/files/etc/init.d/argon-firstboot <<'EOF'
+          #!/bin/sh /etc/rc.common
+
+          START=99
+
+          start() {
+              /usr/bin/argon-firstboot-install \
+                  >/tmp/argon-install-service.log 2>&1 &
+          }
+          EOF
+
+          chmod 755 imagebuilder/files/etc/init.d/argon-firstboot
+
+          # Enable service on first boot
+          cat > imagebuilder/files/etc/uci-defaults/99-enable-argon <<'EOF'
+          #!/bin/sh
+
+          /etc/init.d/argon-firstboot enable
+          /etc/init.d/argon-firstboot start
+
+          exit 0
+          EOF
+
+          chmod 755 imagebuilder/files/etc/uci-defaults/99-enable-argon
+
+          echo "Argon automatic installation configured."
+
+      # 7. 检查并构建软件包列表
+      - name: Prepare firmware packages
+        shell: bash
+        env:
+          INCLUDE_DOCKER: ${{ inputs.include_docker }}
+        run: |
+          set -euo pipefail
+
+          PACKAGES="
+          luci
+          luci-ssl
+          luci-i18n-base-zh-cn
+          luci-i18n-firewall-zh-cn
+          luci-i18n-package-manager-zh-cn
+          kmod-ixgbe
+          ethtool
+          curl
+          wget-ssl
+          ca-bundle
+          jsonfilter
+          apk-mbedtls
+          "
+
+          if [[ "$INCLUDE_DOCKER" == "true" ]]; then
+              PACKAGES="$PACKAGES
+              dockerd
+              docker
+              containerd
+              runc
+              luci-app-dockerman
+              luci-i18n-dockerman-zh-cn
+              "
+          fi
+
+          echo "$PACKAGES" > packages-list.txt
+
+          echo "Selected packages:"
+          cat packages-list.txt
+
+      # 8. 编译官方 OpenWrt 固件
       - name: Build OpenWrt firmware
+        shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
           INCLUDE_DOCKER: ${{ inputs.include_docker }}
-        shell: bash
         run: |
           set -euo pipefail
+
           cd imagebuilder
 
-          PACKAGES="luci luci-ssl \
-            luci-i18n-base-zh-cn \
-            luci-i18n-package-manager-zh-cn \
-            luci-i18n-firewall-zh-cn \
-            luci-theme-argon \
-            kmod-ixgbe \
-            ethtool curl wget-ssl ca-bundle"
-
-          if [[ "${has_argon_zh:-false}" == "true" ]]; then
-            PACKAGES="$PACKAGES luci-i18n-argon-config-zh-cn"
-          fi
+          PACKAGES="
+          luci
+          luci-ssl
+          luci-i18n-base-zh-cn
+          luci-i18n-firewall-zh-cn
+          luci-i18n-package-manager-zh-cn
+          kmod-ixgbe
+          ethtool
+          curl
+          wget-ssl
+          ca-bundle
+          jsonfilter
+          "
 
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
-            PACKAGES="$PACKAGES \
-              dockerd docker containerd runc \
-              luci-app-dockerman \
-              luci-i18n-dockerman-zh-cn"
+              PACKAGES="$PACKAGES
+              dockerd
+              docker
+              containerd
+              runc
+              luci-app-dockerman
+              luci-i18n-dockerman-zh-cn
+              "
           fi
 
+          echo "Building OpenWrt $VERSION"
+
           make image \
+            PROFILE="generic" \
             ROOTFS_PARTSIZE="$ROOTFS_SIZE" \
             PACKAGES="$PACKAGES" \
             FILES="files"
 
-      # 8. 校验并打包镜像（同时包含 UEFI 与 Legacy BIOS 镜像）
-      - name: Verify firmware images
+          echo "Build completed."
+
+      # 9. 检查和整理镜像
+      - name: Verify and package firmware images
+        shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
-        shell: bash
+          INCLUDE_DOCKER: ${{ inputs.include_docker }}
         run: |
           set -euo pipefail
+
           OUT="imagebuilder/bin/targets/x86/64"
 
-          mapfile -t UEFI_EXT4_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-ext4-combined-efi.img.gz' -print)
-          mapfile -t BIOS_EXT4_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-ext4-combined.img.gz' -print)
-          mapfile -t ROOTFS_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-ext4-rootfs.img.gz' -print)
-          mapfile -t UEFI_SQUASH_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-squashfs-combined-efi.img.gz' -print)
-          mapfile -t BIOS_SQUASH_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-squashfs-combined.img.gz' -print)
+          test -d "$OUT"
 
-          (( ${#UEFI_EXT4_FILES[@]} == 1 )) || { echo "ERROR: Missing EXT4 UEFI image"; exit 1; }
-          (( ${#BIOS_EXT4_FILES[@]} == 1 )) || { echo "ERROR: Missing EXT4 BIOS image"; exit 1; }
-          (( ${#ROOTFS_FILES[@]} == 1 )) || { echo "ERROR: Missing EXT4 rootfs image"; exit 1; }
-          (( ${#UEFI_SQUASH_FILES[@]} == 1 )) || { echo "ERROR: Missing SquashFS UEFI image"; exit 1; }
-          (( ${#BIOS_SQUASH_FILES[@]} == 1 )) || { echo "ERROR: Missing SquashFS BIOS image"; exit 1; }
+          echo "Available firmware images:"
+          ls -lh "$OUT"
 
-          cp "${UEFI_EXT4_FILES[0]}" "$OUT/OpenWrt-UEFI-EXT4.img.gz"
-          cp "${BIOS_EXT4_FILES[0]}" "$OUT/OpenWrt-BIOS-EXT4.img.gz"
-          cp "${ROOTFS_FILES[0]}" "$OUT/OpenWrt-ROOTFS-EXT4.img.gz"
-          cp "${UEFI_SQUASH_FILES[0]}" "$OUT/OpenWrt-UEFI-SquashFS.img.gz"
-          cp "${BIOS_SQUASH_FILES[0]}" "$OUT/OpenWrt-BIOS-SquashFS.img.gz"
+          # Find official ImageBuilder outputs
+          find_one() {
+              local pattern="$1"
+              local result
 
+              mapfile -t result < <(
+                  find "$OUT" -maxdepth 1 -type f \
+                      -name "$pattern" -print
+              )
+
+              if (( ${#result[@]} != 1 )); then
+                  echo "ERROR: Expected exactly one image: $pattern"
+                  exit 1
+              fi
+
+              printf '%s' "${result[0]}"
+          }
+
+          # EXT4
+          EXT4_UEFI=$(find_one '*-generic-ext4-combined-efi.img.gz')
+          EXT4_BIOS=$(find_one '*-generic-ext4-combined.img.gz')
+          EXT4_ROOT=$(find_one '*-generic-ext4-rootfs.img.gz')
+
+          # SquashFS
+          SQUASH_UEFI=$(find_one '*-generic-squashfs-combined-efi.img.gz')
+          SQUASH_BIOS=$(find_one '*-generic-squashfs-combined.img.gz')
+          SQUASH_ROOT=$(find_one '*-generic-squashfs-rootfs.img.gz')
+
+          # Create standardized filenames
+          cp "$EXT4_UEFI" "$OUT/OpenWrt-UEFI-EXT4.img.gz"
+          cp "$EXT4_BIOS" "$OUT/OpenWrt-BIOS-EXT4.img.gz"
+          cp "$EXT4_ROOT" "$OUT/OpenWrt-ROOTFS-EXT4.img.gz"
+
+          cp "$SQUASH_UEFI" "$OUT/OpenWrt-UEFI-SquashFS.img.gz"
+          cp "$SQUASH_BIOS" "$OUT/OpenWrt-BIOS-SquashFS.img.gz"
+          cp "$SQUASH_ROOT" "$OUT/OpenWrt-ROOTFS-SquashFS.img.gz"
+
+          # Official-style filenames without version prefix
+          cp "$EXT4_UEFI" \
+            "$OUT/openwrt-x86-64-generic-ext4-combined-efi.img.gz"
+
+          cp "$EXT4_BIOS" \
+            "$OUT/openwrt-x86-64-generic-ext4-combined.img.gz"
+
+          cp "$SQUASH_UEFI" \
+            "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img.gz"
+
+          cp "$SQUASH_BIOS" \
+            "$OUT/openwrt-x86-64-generic-squashfs-combined.img.gz"
+
+          # Also provide uncompressed IMG files
+          gzip -dc "$EXT4_UEFI" \
+            > "$OUT/openwrt-x86-64-generic-ext4-combined-efi.img"
+
+          gzip -dc "$EXT4_BIOS" \
+            > "$OUT/openwrt-x86-64-generic-ext4-combined.img"
+
+          gzip -dc "$SQUASH_UEFI" \
+            > "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img"
+
+          gzip -dc "$SQUASH_BIOS" \
+            > "$OUT/openwrt-x86-64-generic-squashfs-combined.img"
+
+          # Build information
           cat > "$OUT/BUILD-INFO.txt" <<EOF
           OpenWrt version: $VERSION
           Architecture: x86_64
+          Target: x86/64
+          Profile: generic
+
           Root partition size: ${ROOTFS_SIZE} MB
-          Default LuCI language: zh_cn
-          Default LuCI theme: Argon (luci-theme-argon)
+
+          Filesystems:
+          EXT4
+          SquashFS
+
+          Boot modes:
+          UEFI
+          Legacy BIOS
+
+          Default language: Simplified Chinese
+          Default theme: Argon (automatic installation)
+
           Intel 82599ES driver: kmod-ixgbe
-          Docker: ${{ inputs.include_docker }}
+
+          Docker enabled: $INCLUDE_DOCKER
+
           Build date: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
           EOF
 
+          # Generate SHA256 checksums
           cd "$OUT"
+
           sha256sum \
             OpenWrt-UEFI-EXT4.img.gz \
             OpenWrt-BIOS-EXT4.img.gz \
             OpenWrt-ROOTFS-EXT4.img.gz \
             OpenWrt-UEFI-SquashFS.img.gz \
             OpenWrt-BIOS-SquashFS.img.gz \
+            OpenWrt-ROOTFS-SquashFS.img.gz \
+            openwrt-x86-64-generic-ext4-combined-efi.img \
+            openwrt-x86-64-generic-ext4-combined.img \
+            openwrt-x86-64-generic-squashfs-combined-efi.img \
+            openwrt-x86-64-generic-squashfs-combined.img \
             > SHA256SUMS-custom.txt
 
-      # 9. 上传固件产物（Node.js 24 原生支持版本）
-      - name: Upload firmware
+          echo "Firmware verification completed."
+
+          ls -lh
+
+      # 10. 上传全部固件
+      - name: Upload firmware artifacts
         uses: actions/upload-artifact@v6
         with:
           name: OpenWrt-${{ steps.version.outputs.version }}-x86_64-EXT4-SquashFS
@@ -232,7 +504,21 @@ jobs:
             imagebuilder/bin/targets/x86/64/OpenWrt-ROOTFS-EXT4.img.gz
             imagebuilder/bin/targets/x86/64/OpenWrt-UEFI-SquashFS.img.gz
             imagebuilder/bin/targets/x86/64/OpenWrt-BIOS-SquashFS.img.gz
+            imagebuilder/bin/targets/x86/64/OpenWrt-ROOTFS-SquashFS.img.gz
+
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined.img
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined.img
+
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined.img.gz
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img.gz
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined.img.gz
+
             imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
             imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
+
           if-no-files-found: error
+          compression-level: 0
           retention-days: 14
