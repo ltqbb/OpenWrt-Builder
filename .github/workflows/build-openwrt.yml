@@ -51,9 +51,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y jq zstd
 
-          GH_API="https://github.com"
-          REPO_PATH="repos/openwrt/openwrt/releases/latest"
-          API_URL="${GH_API}/${REPO_PATH}"
+          API_URL="https://github.com"
 
           echo "Querying: $API_URL"
           curl -fsSL \
@@ -82,9 +80,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          DL_HOST="https://openwrt.org"
           FILE="openwrt-imagebuilder-${VERSION}-x86-64.Linux-x86_64.tar.zst"
-          URL="${DL_HOST}/releases/${VERSION}/targets/x86/64/${FILE}"
+          URL="https://openwrt.org{VERSION}/targets/x86/64/${FILE}"
 
           echo "Downloading ImageBuilder: $URL"
           curl -fL --retry 3 --retry-delay 5 "$URL" -o imagebuilder.tar.zst
@@ -102,9 +99,7 @@ jobs:
           set -euo pipefail
           mkdir -p imagebuilder/packages
 
-          GH_API="https://github.com"
-          ARGON_PATH="repos/jerrykuku/luci-theme-argon/releases/latest"
-          ARGON_API="${GH_API}/${ARGON_PATH}"
+          ARGON_API="https://github.com"
 
           echo "Querying Argon release: $ARGON_API"
           curl -fsSL \
@@ -260,3 +255,5 @@ jobs:
           path: |
             imagebuilder/bin/targets/x86/64/OpenWrt-UEFI-EXT4.img.gz
             imagebuilder/bin/targets/x86/64/OpenWrt-BIOS-EXT4.img.gz
+            imagebuilder/bin/targets/x86/64/OpenWrt-ROOTFS-EXT4.img.gz
+            imagebuilder/bin/targets/x86/64/OpenWrt-UEFI-SquashFS.img.gz
