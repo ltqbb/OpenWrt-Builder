@@ -86,11 +86,8 @@ jobs:
               -o "$json_file"
             local ver
             ver=$(jq -r '.tag_name' "$json_file")
-            echo "=== $repo ($ver) assets ==="
-            jq -r '.assets[].name' "$json_file"
 
             rm -rf tmp-dl/* tmp-extract/*
-            # 下载所有可能是 apk 或包含 apk 的归档文件（排除明确标有 24.10 / ipk / arm / mips 的文件）
             mapfile -t urls < <(jq -r '[.assets[] | select(
               (.name | test("\\.(apk|tar\\.gz|tgz|zip)$"; "i")) and
               (.name | test("24\\.10|23\\.05|22\\.03|ipk|aarch64|arm|mips|riscv"; "i") | not)
@@ -102,19 +99,12 @@ jobs:
               fname=$(basename "$u")
               curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$u" -o "tmp-dl/${fname}"
               case "$fname" in
-                *.apk)
-                  cp -f "tmp-dl/${fname}" tmp-extract/
-                  ;;
-                *.tar.gz|*.tgz)
-                  tar -xzf "tmp-dl/${fname}" -C tmp-extract || true
-                  ;;
-                *.zip)
-                  unzip -oq "tmp-dl/${fname}" -d tmp-extract || true
-                  ;;
+                *.apk) cp -f "tmp-dl/${fname}" tmp-extract/ ;;
+                *.tar.gz|*.tgz) tar -xzf "tmp-dl/${fname}" -C tmp-extract || true ;;
+                *.zip) unzip -oq "tmp-dl/${fname}" -d tmp-extract || true ;;
               esac
             done
 
-            # 只保留主程序包和 zh-cn 中文语言包
             find tmp-extract -type f -name '*.apk' \( -name '*zh-cn*' -o ! -name '*i18n*' \) -exec cp -f {} imagebuilder/packages/ \;
             echo "${prefix}_ver=${ver}" >> "$GITHUB_OUTPUT"
           }
@@ -123,10 +113,6 @@ jobs:
           download_repo_apks "sirpdboy/luci-app-netwizard" "netwizard"
           download_repo_apks "sirpdboy/luci-app-partexp" "partexp"
 
-          echo "=== Final APKs in imagebuilder/packages ==="
-          ls -lh imagebuilder/packages/
-
-          # 强制校验三大插件和中文包均已就位
           ls imagebuilder/packages/luci-theme-argon*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-argon-config-zh-cn*.apk >/dev/null
           ls imagebuilder/packages/luci-app-netwizard*.apk >/dev/null
@@ -166,7 +152,7 @@ jobs:
         run: |
           set -euo pipefail
           cd imagebuilder
-          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-netwizard luci-i18n-netwizard-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
+          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-netwizard luci-i18n-netwizard-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe kmod-kvm-intel kmod-kvm-x86 kmod-fuse ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
           fi
@@ -211,3 +197,8 @@ jobs:
             imagebuilder/bin/targets/x86/64/OpenWrt-*.img.gz
             imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-*.img.gz
             imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img
+            imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
+            imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
