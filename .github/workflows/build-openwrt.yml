@@ -8,6 +8,11 @@ on:
         required: true
         type: string
         default: "2048"
+      lan_ip:
+        description: "Default LAN IP address"
+        required: true
+        type: string
+        default: "192.168.1.1"
       include_docker:
         description: "Install Docker and Dockerman"
         required: true
@@ -26,9 +31,18 @@ jobs:
         shell: bash
         env:
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+          LAN_IP: ${{ inputs.lan_ip }}
         run: |
           set -euo pipefail
           [[ "$ROOTFS_SIZE" =~ ^[0-9]+$ ]] && (( ROOTFS_SIZE >= 512 && ROOTFS_SIZE <= 32768 ))
+          if ! [[ "$LAN_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            echo "ERROR: Invalid LAN IPv4 address: $LAN_IP"
+            exit 1
+          fi
+          IFS='.' read -r o1 o2 o3 o4 <<< "$LAN_IP"
+          for octet in "$o1" "$o2" "$o3" "$o4"; do
+            (( octet >= 0 && octet <= 255 )) || { echo "ERROR: IP octet out of range"; exit 1; }
+          done
 
       - name: Install build dependencies
         shell: bash
@@ -87,14 +101,52 @@ jobs:
           curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$LANG_URL" -o argon-packages/luci-i18n-argon-config-zh-cn.apk
           echo "argon_version=$ARGON_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Configure LuCI and Argon first boot installer
+      - name: Configure System, Network, LuCI and Argon
         shell: bash
+        env:
+          LAN_IP: ${{ inputs.lan_ip }}
         run: |
           set -euo pipefail
           ROOT="imagebuilder/files"
           mkdir -p "$ROOT/etc/config" "$ROOT/root/argon-install" "$ROOT/etc/uci-defaults"
+
           printf "config core 'main'\n\toption lang 'zh_cn'\n\toption resourcebase '/luci-static/resources'\n" > "$ROOT/etc/config/luci"
           cp argon-packages/*.apk "$ROOT/root/argon-install/"
+
+          # 配置主机名 MlhKwrt、时区、自定义 LAN IP 以及 eth0=WAN / eth1=LAN
+          cat > "$ROOT/etc/uci-defaults/98-custom-system" <<EOF
+          #!/bin/sh
+          uci set system.@system[0].hostname='MlhKwrt'
+          uci set system.@system[0].zonename='Asia/Shanghai'
+          uci set system.@system[0].timezone='CST-8'
+          uci commit system
+
+          # 清理默认 br-lan 网桥成员并将 eth1（及 eth2 等其余口）加入 br-lan
+          while uci -q delete network.@device[0].ports; do :; done
+          uci add_list network.@device[0].ports='eth1'
+          for dev in /sys/class/net/eth*; do
+              iface="\$(basename "\$dev")"
+              [ "\$iface" != "eth0" ] && [ "\$iface" != "eth1" ] && uci add_list network.@device[0].ports="\$iface"
+          done
+
+          uci set network.lan.device='br-lan'
+          uci set network.lan.ipaddr='${LAN_IP}'
+
+          # 配置 eth0 为 WAN 口
+          uci set network.wan=interface
+          uci set network.wan.device='eth0'
+          uci set network.wan.proto='dhcp'
+
+          uci set network.wan6=interface
+          uci set network.wan6.device='eth0'
+          uci set network.wan6.proto='dhcpv6'
+
+          uci commit network
+          exit 0
+          EOF
+          chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
+
+          # 首次启动离线安装 Argon 主题与语言包
           cat > "$ROOT/etc/uci-defaults/99-install-argon" <<'EOF'
           #!/bin/sh
           if apk add --allow-untrusted /root/argon-install/*.apk >/tmp/argon-install.log 2>&1; then
@@ -127,6 +179,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+          LAN_IP: ${{ inputs.lan_ip }}
         run: |
           set -euo pipefail
           OUT="imagebuilder/bin/targets/x86/64"
@@ -148,7 +201,7 @@ jobs:
           cp -f "$SQUASH_UEFI" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img.gz"
           cp -f "$SQUASH_BIOS" "$OUT/openwrt-x86-64-generic-squashfs-combined.img.gz"
           gzip -dc "$SQUASH_UEFI" > "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img"
-          printf "OpenWrt: %s\nRootfs: %s MB\nArgon: %s\nDocker: %s\n" "$VERSION" "$ROOTFS_SIZE" "${{ steps.argon.outputs.argon_version }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nWAN: eth0 | LAN: eth1+\nRootfs: %s MB\nArgon: %s\nDocker: %s\n" "$VERSION" "$LAN_IP" "$ROOTFS_SIZE" "${{ steps.argon.outputs.argon_version }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
           sha256sum OpenWrt-*.img.gz openwrt-x86-64-generic-*.img.gz openwrt-x86-64-generic-squashfs-combined-efi.img > SHA256SUMS-custom.txt
 
@@ -159,9 +212,3 @@ jobs:
           path: |
             imagebuilder/bin/targets/x86/64/OpenWrt-*.img.gz
             imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-*.img.gz
-            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img
-            imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
-            imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
