@@ -64,7 +64,7 @@ jobs:
           mkdir -p imagebuilder
           tar --zstd -xf imagebuilder.tar.zst -C imagebuilder --strip-components=1
 
-      - name: Download Argon, NetWizard and PartExp APKs
+      - name: Download Argon and PartExp APKs
         id: addons
         shell: bash
         env:
@@ -110,13 +110,10 @@ jobs:
           }
 
           download_repo_apks "jerrykuku/luci-theme-argon" "argon"
-          download_repo_apks "sirpdboy/luci-app-netwizard" "netwizard"
           download_repo_apks "sirpdboy/luci-app-partexp" "partexp"
 
           ls imagebuilder/packages/luci-theme-argon*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-argon-config-zh-cn*.apk >/dev/null
-          ls imagebuilder/packages/luci-app-netwizard*.apk >/dev/null
-          ls imagebuilder/packages/luci-i18n-netwizard-zh-cn*.apk >/dev/null
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
@@ -152,7 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           cd imagebuilder
-          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-netwizard luci-i18n-netwizard-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe kmod-kvm-intel kmod-kvm-x86 kmod-fuse ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
+          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe kmod-kvm-intel kmod-kvm-x86 kmod-fuse ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
           fi
@@ -184,8 +181,8 @@ jobs:
           cp -f "$SQUASH_UEFI" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img.gz"
           cp -f "$SQUASH_BIOS" "$OUT/openwrt-x86-64-generic-squashfs-combined.img.gz"
           gzip -dc "$SQUASH_UEFI" > "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img"
-          printf "OpenWrt: %s\nHostname: MlhKwrt\nArgon: %s\nNetWizard: %s\nPartExp: %s\nDocker: %s\n" \
-            "$VERSION" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.netwizard_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nArgon: %s\nPartExp: %s\nDocker: %s\n" \
+            "$VERSION" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
           sha256sum OpenWrt-*.img.gz openwrt-x86-64-generic-*.img.gz openwrt-x86-64-generic-squashfs-combined-efi.img > SHA256SUMS-custom.txt
 
