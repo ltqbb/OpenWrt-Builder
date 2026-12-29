@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y curl jq zstd gzip coreutils tar unzip
+          sudo apt-get update && sudo apt-get install -y curl jq zstd gzip coreutils tar unzip qemu-utils
 
       - name: Get latest official OpenWrt stable version
         id: version
@@ -117,7 +117,7 @@ jobs:
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
-      - name: Configure System, LuCI and Default Argon Theme
+      - name: Configure System, LuCI, Argon Theme and Docker Firewall
         shell: bash
         run: |
           set -euo pipefail
@@ -140,6 +140,24 @@ jobs:
           exit 0
           EOF
           chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
+
+          cat > "$ROOT/etc/uci-defaults/99-custom-docker-fw" <<'EOF'
+          #!/bin/sh
+          if uci -q get firewall.docker >/dev/null; then
+            uci set firewall.docker.input='ACCEPT'
+            uci set firewall.docker.output='ACCEPT'
+            uci set firewall.docker.forward='ACCEPT'
+            uci add firewall forwarding
+            uci set firewall.@forwarding[-1].src='lan'
+            uci set firewall.@forwarding[-1].dest='docker'
+            uci add firewall forwarding
+            uci set firewall.@forwarding[-1].src='docker'
+            uci set firewall.@forwarding[-1].dest='lan'
+            uci commit firewall
+          fi
+          exit 0
+          EOF
+          chmod 755 "$ROOT/etc/uci-defaults/99-custom-docker-fw"
 
       - name: Build OpenWrt firmware
         shell: bash
@@ -172,10 +190,17 @@ jobs:
           cp -f "$SQUASH_UEFI" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img.gz"
           gzip -dc "$SQUASH_UEFI" > "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img"
 
+          # Convert SquashFS EFI image to PVE native QCOW2 format
+          qemu-img convert -f raw -O qcow2 "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.qcow2"
+
           printf "OpenWrt: %s\nHostname: MlhKwrt\nArgon: %s\nPartExp: %s\nDocker: %s\n" \
             "$VERSION" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
-          sha256sum openwrt-x86-64-generic-squashfs-combined-efi.img.gz openwrt-x86-64-generic-squashfs-combined-efi.img openwrt-x86-64-generic-ext4-combined-efi.img.gz > SHA256SUMS-custom.txt
+          sha256sum \
+            openwrt-x86-64-generic-squashfs-combined-efi.img.gz \
+            openwrt-x86-64-generic-squashfs-combined-efi.img \
+            openwrt-x86-64-generic-squashfs-combined-efi.qcow2 \
+            openwrt-x86-64-generic-ext4-combined-efi.img.gz > SHA256SUMS-custom.txt
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v6
@@ -184,6 +209,7 @@ jobs:
           path: |
             imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img.gz
             imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.qcow2
             imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz
             imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
             imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
