@@ -120,6 +120,8 @@ jobs:
           cat > imagebuilder/files/etc/config/luci <<'EOF'
           config core 'main'
                   option lang 'zh_cn'
+                  option mediaurlbase '/luci-static/bootstrap'
+                  option resourcebase '/luci-static/resources'
           EOF
 
           echo "LuCI default language configured: zh_cn"
