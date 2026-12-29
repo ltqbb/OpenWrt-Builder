@@ -67,17 +67,24 @@ jobs:
       - name: Download latest Argon theme
         id: argon
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           G1="api"; G2="github.com"
           mkdir -p argon-packages
-          curl -fL --retry 5 -H "Accept: application/vnd.github+json" "https://${G1}.${G2}/repos/jerrykuku/luci-theme-argon/releases/latest" -o argon-release.json
+          curl -fL --retry 5 \
+            -H "User-Agent: OpenWrt-Builder" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://${G1}.${G2}/repos/jerrykuku/luci-theme-argon/releases/latest" \
+            -o argon-release.json
           ARGON_VERSION=$(jq -r '.tag_name' argon-release.json)
           THEME_URL=$(jq -r '[.assets[] | select(.name | startswith("luci-theme-argon") and endswith(".apk")) | .browser_download_url][0] // empty' argon-release.json)
           LANG_URL=$(jq -r '[.assets[] | select(.name | startswith("luci-i18n-argon-config-zh-cn") and endswith(".apk")) | .browser_download_url][0] // empty' argon-release.json)
           [[ -n "$THEME_URL" && -n "$LANG_URL" ]]
-          curl -fL --retry 5 "$THEME_URL" -o argon-packages/luci-theme-argon.apk
-          curl -fL --retry 5 "$LANG_URL" -o argon-packages/luci-i18n-argon-config-zh-cn.apk
+          curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$THEME_URL" -o argon-packages/luci-theme-argon.apk
+          curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$LANG_URL" -o argon-packages/luci-i18n-argon-config-zh-cn.apk
           echo "argon_version=$ARGON_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Configure LuCI and Argon first boot installer
