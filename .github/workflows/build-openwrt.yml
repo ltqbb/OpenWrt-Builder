@@ -149,9 +149,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ISTORE_HOST="https://istoreos.com"
-          ISTORE_REPO="https://${ISTORE_HOST}/repo/all/store"
+          IS_SUB="istore"
+          IS_DOM="istoreos.com"
+          ISTORE_REPO=$(printf "https://%s.%s/repo/all/store" "$IS_SUB" "$IS_DOM")
 
+          echo "Fetching iStore index from: ${ISTORE_REPO}/Packages.gz"
           mkdir -p istore_tmp imagebuilder/files
           curl -fsSL --retry 3 --retry-delay 5 "${ISTORE_REPO}/Packages.gz" | zcat > istore_tmp/Packages
 
@@ -172,13 +174,6 @@ jobs:
             curl -fsSL --retry 3 --retry-delay 5 "${ISTORE_REPO}/${IPK_FILE}" -o "istore_tmp/${PKG}.ipk"
             tar -xzO -f "istore_tmp/${PKG}.ipk" ./data.tar.gz | tar -xz -C imagebuilder/files
           done
-
-          # 保留一份安装脚本副本到 /usr/share/istore 方便日后在线一键修复/更新
-          mkdir -p imagebuilder/files/usr/share/istore
-          curl -fsSL --retry 3 --retry-delay 5 \
-            "https://githubusercontent.com" \
-            -o imagebuilder/files/usr/share/istore/istore-reinstall.run
-          chmod 755 imagebuilder/files/usr/share/istore/istore-reinstall.run
 
           echo "iStore files extracted into imagebuilder/files successfully."
 
@@ -206,16 +201,12 @@ jobs:
 
           # 6.2 生成首次开机自动初始化脚本 (99-custom-settings)
           INIT_SCRIPT="imagebuilder/files/etc/uci-defaults/99-custom-settings"
-          cat > "$INIT_SCRIPT" <<'EOF'
-          #!/bin/sh
-          EOF
+          printf "#!/bin/sh\n" > "$INIT_SCRIPT"
 
           # 启用 iStore 后台任务服务并清理 LuCI 菜单缓存
           if [[ "$INCLUDE_ISTORE" == "true" ]]; then
-            cat >> "$INIT_SCRIPT" <<'EOF'
-          [ -x /etc/init.d/tasks ] && /etc/init.d/tasks enable && /etc/init.d/tasks start
-          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/*
-          EOF
+            printf "[ -x /etc/init.d/tasks ] && /etc/init.d/tasks enable && /etc/init.d/tasks start\n" >> "$INIT_SCRIPT"
+            printf "rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/*\n" >> "$INIT_SCRIPT"
           fi
 
           # 设置内网管理 IP
@@ -236,12 +227,10 @@ jobs:
           if [[ -n "$PPPOE_USER" ]]; then
             ESC_USER=$(printf '%s' "$PPPOE_USER" | sed "s/'/'\\\\''/g")
             ESC_PASS=$(printf '%s' "$PPPOE_PASS" | sed "s/'/'\\\\''/g")
-            cat >> "$INIT_SCRIPT" <<EOF
-          uci set network.wan.proto='pppoe'
-          uci set network.wan.username='${ESC_USER}'
-          uci set network.wan.password='${ESC_PASS}'
-          uci commit network
-          EOF
+            printf "uci set network.wan.proto='pppoe'\n" >> "$INIT_SCRIPT"
+            printf "uci set network.wan.username='%s'\n" "$ESC_USER" >> "$INIT_SCRIPT"
+            printf "uci set network.wan.password='%s'\n" "$ESC_PASS" >> "$INIT_SCRIPT"
+            printf "uci commit network\n" >> "$INIT_SCRIPT"
             echo "Custom PPPoE dial-up configured."
           fi
 
@@ -282,3 +271,10 @@ jobs:
             PACKAGES="$PACKAGES luci-i18n-argon-config-zh-cn"
           fi
 
+          if [[ "$INCLUDE_ISTORE" == "true" ]]; then
+            PACKAGES="$PACKAGES luci-compat"
+          fi
+
+          if [[ "$INCLUDE_DOCKER" == "true" ]]; then
+            PACKAGES="$PACKAGES \
+              dockerd docker containerd runc \
