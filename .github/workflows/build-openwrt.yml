@@ -46,7 +46,6 @@ jobs:
   build:
     name: Build Latest Official OpenWrt
     runs-on: ubuntu-24.04
-
     steps:
       - name: Check build parameters
         env:
@@ -205,4 +204,4 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: OpenWrt-${{ steps.version.outputs.version }}-x86_64-EXT4-SquashFS
-          path: |
+          path: imagebuilder/bin/targets/x86/64/OpenWrt-*.img.gz
