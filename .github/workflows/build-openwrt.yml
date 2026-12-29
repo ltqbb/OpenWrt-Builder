@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y curl jq zstd gzip coreutils tar
+          sudo apt-get update && sudo apt-get install -y curl jq zstd gzip coreutils tar unzip
 
       - name: Get latest official OpenWrt stable version
         id: version
@@ -72,9 +72,9 @@ jobs:
         run: |
           set -euo pipefail
           G1="api"; G2="github.com"
-          mkdir -p extra-apks tmp-extract
+          mkdir -p imagebuilder/packages tmp-dl tmp-extract
 
-          download_gh_apks() {
+          download_repo_apks() {
             local repo="$1"
             local prefix="$2"
             local json_file="rel-${prefix}.json"
@@ -86,48 +86,62 @@ jobs:
               -o "$json_file"
             local ver
             ver=$(jq -r '.tag_name' "$json_file")
+            echo "=== $repo ($ver) assets ==="
+            jq -r '.assets[].name' "$json_file"
 
-            # 1. 优先匹配直接发布的 .apk 文件（如 Argon 主题）
-            mapfile -t apk_urls < <(jq -r '[.assets[] | select(.name | endswith(".apk") and (contains("zh-cn") or (contains("i18n") | not))) | .browser_download_url][]' "$json_file")
-            if (( ${#apk_urls[@]} > 0 )); then
-              for u in "${apk_urls[@]}"; do
-                curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$u" -o "extra-apks/$(basename "$u")"
-              done
-            else
-              # 2. 匹配 sirpdboy 仓库打包的 x86_64 .tar.gz（排除 24.10 旧版 ipk 包，优先 25.12/snapshot apk 包）
-              local tar_url
-              tar_url=$(jq -r '[.assets[] | select(.name | contains("x86_64") and endswith(".tar.gz") and (contains("24.10") | not)) | .browser_download_url][0] // empty' "$json_file")
-              if [[ -z "$tar_url" ]]; then
-                echo "ERROR: No x86_64 APK archive found for $repo. Available assets:"
-                jq -r '.assets[].name' "$json_file"
-                exit 1
-              fi
-              rm -rf tmp-extract/*
-              curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$tar_url" -o "tmp-extract/pkg.tar.gz"
-              tar -xzf "tmp-extract/pkg.tar.gz" -C tmp-extract
-              find tmp-extract -type f -name '*.apk' \( -name '*zh-cn*' -o ! -name '*i18n*' \) -exec cp -f {} extra-apks/ \;
-            fi
+            rm -rf tmp-dl/* tmp-extract/*
+            # 下载所有可能是 apk 或包含 apk 的归档文件（排除明确标有 24.10 / ipk / arm / mips 的文件）
+            mapfile -t urls < <(jq -r '[.assets[] | select(
+              (.name | test("\\.(apk|tar\\.gz|tgz|zip)$"; "i")) and
+              (.name | test("24\\.10|23\\.05|22\\.03|ipk|aarch64|arm|mips|riscv"; "i") | not)
+            ) | .browser_download_url][]' "$json_file")
 
+            (( ${#urls[@]} > 0 )) || { echo "ERROR: No matching asset for $repo"; exit 1; }
+
+            for u in "${urls[@]}"; do
+              fname=$(basename "$u")
+              curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$u" -o "tmp-dl/${fname}"
+              case "$fname" in
+                *.apk)
+                  cp -f "tmp-dl/${fname}" tmp-extract/
+                  ;;
+                *.tar.gz|*.tgz)
+                  tar -xzf "tmp-dl/${fname}" -C tmp-extract || true
+                  ;;
+                *.zip)
+                  unzip -oq "tmp-dl/${fname}" -d tmp-extract || true
+                  ;;
+              esac
+            done
+
+            # 只保留主程序包和 zh-cn 中文语言包
+            find tmp-extract -type f -name '*.apk' \( -name '*zh-cn*' -o ! -name '*i18n*' \) -exec cp -f {} imagebuilder/packages/ \;
             echo "${prefix}_ver=${ver}" >> "$GITHUB_OUTPUT"
           }
 
-          download_gh_apks "jerrykuku/luci-theme-argon" "argon"
-          download_gh_apks "sirpdboy/luci-app-netwizard" "netwizard"
-          download_gh_apks "sirpdboy/luci-app-partexp" "partexp"
+          download_repo_apks "jerrykuku/luci-theme-argon" "argon"
+          download_repo_apks "sirpdboy/luci-app-netwizard" "netwizard"
+          download_repo_apks "sirpdboy/luci-app-partexp" "partexp"
 
-          echo "Collected APKs:"
-          ls -lh extra-apks/
-          test -n "$(ls -A extra-apks/*.apk 2>/dev/null)"
+          echo "=== Final APKs in imagebuilder/packages ==="
+          ls -lh imagebuilder/packages/
 
-      - name: Configure System, LuCI and First-Boot APK Installer
+          # 强制校验三大插件和中文包均已就位
+          ls imagebuilder/packages/luci-theme-argon*.apk >/dev/null
+          ls imagebuilder/packages/luci-i18n-argon-config-zh-cn*.apk >/dev/null
+          ls imagebuilder/packages/luci-app-netwizard*.apk >/dev/null
+          ls imagebuilder/packages/luci-i18n-netwizard-zh-cn*.apk >/dev/null
+          ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
+          ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
+
+      - name: Configure System, LuCI and Default Argon Theme
         shell: bash
         run: |
           set -euo pipefail
           ROOT="imagebuilder/files"
-          mkdir -p "$ROOT/etc/config" "$ROOT/root/extra-apks" "$ROOT/etc/uci-defaults"
+          mkdir -p "$ROOT/etc/config" "$ROOT/etc/uci-defaults"
 
-          printf "config core 'main'\n\toption lang 'zh_cn'\n\toption resourcebase '/luci-static/resources'\n" > "$ROOT/etc/config/luci"
-          cp extra-apks/*.apk "$ROOT/root/extra-apks/"
+          printf "config core 'main'\n\toption lang 'zh_cn'\n\toption mediaurlbase '/luci-static/argon'\n\toption resourcebase '/luci-static/resources'\n" > "$ROOT/etc/config/luci"
 
           cat > "$ROOT/etc/uci-defaults/98-custom-system" <<'EOF'
           #!/bin/sh
@@ -135,22 +149,14 @@ jobs:
           uci set system.@system[0].zonename='Asia/Shanghai'
           uci set system.@system[0].timezone='CST-8'
           uci commit system
+
+          uci set luci.main.lang='zh_cn'
+          uci set luci.main.mediaurlbase='/luci-static/argon'
+          uci set luci.themes.Argon='/luci-static/argon'
+          uci commit luci
           exit 0
           EOF
           chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
-
-          cat > "$ROOT/etc/uci-defaults/99-install-addons" <<'EOF'
-          #!/bin/sh
-          if apk add --allow-untrusted /root/extra-apks/*.apk >/tmp/addons-install.log 2>&1; then
-              uci set luci.main.lang='zh_cn'
-              uci set luci.main.mediaurlbase='/luci-static/argon'
-              uci set luci.themes.Argon='/luci-static/argon'
-              uci commit luci
-              rm -rf /root/extra-apks
-          fi
-          exit 0
-          EOF
-          chmod 755 "$ROOT/etc/uci-defaults/99-install-addons"
 
       - name: Build OpenWrt firmware
         shell: bash
@@ -160,7 +166,7 @@ jobs:
         run: |
           set -euo pipefail
           cd imagebuilder
-          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn kmod-ixgbe ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
+          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-netwizard luci-i18n-netwizard-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
           fi
@@ -205,8 +211,3 @@ jobs:
             imagebuilder/bin/targets/x86/64/OpenWrt-*.img.gz
             imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-*.img.gz
             imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img
-            imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
-            imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
