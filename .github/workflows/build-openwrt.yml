@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       rootfs_size:
-        description: "EXT4 root partition size in MB (512-32768)"
+        description: "EXT4/SquashFS root partition size in MB (512-32768)"
         required: true
         type: string
         default: "2048"
@@ -40,7 +40,7 @@ jobs:
           fi
           echo "Root partition size: ${ROOTFS_SIZE} MB"
 
-      # 2. 使用 GitHub CLI 获取最新官方稳定版版本号
+      # 2. 获取最新官方稳定版版本号
       - name: Get latest official OpenWrt stable version
         id: version
         env:
@@ -82,7 +82,7 @@ jobs:
           tar --zstd -xf imagebuilder.tar.zst -C imagebuilder --strip-components=1
           echo "ImageBuilder downloaded successfully."
 
-      # 4. 使用 GitHub CLI 下载最新版 Argon 主题及中文包
+      # 4. 下载最新版 Argon 主题及中文包
       - name: Download Argon theme packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -99,7 +99,7 @@ jobs:
           fi
           echo "Detected package format: .$EXT"
 
-          # 直接用 gh 下载对应后缀的 Argon 主题包与中文语言包
+          # 下载对应后缀的 Argon 主题主包与简体中文语言包
           gh release download \
             --repo jerrykuku/luci-theme-argon \
             --pattern "luci-theme-argon-[0-9]*.${EXT}" \
@@ -173,7 +173,7 @@ jobs:
             PACKAGES="$PACKAGES" \
             FILES="files"
 
-      # 8. 校验并打包镜像（同时保留 UEFI 与 Legacy BIOS 镜像）
+      # 8. 校验并打包镜像（同时包含 UEFI 与 Legacy BIOS 镜像）
       - name: Verify firmware images
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -221,9 +221,9 @@ jobs:
             OpenWrt-BIOS-SquashFS.img.gz \
             > SHA256SUMS-custom.txt
 
-      # 9. 上传固件产物
+      # 9. 上传固件产物（Node.js 24 原生支持版本）
       - name: Upload firmware
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: OpenWrt-${{ steps.version.outputs.version }}-x86_64-EXT4-SquashFS
           path: |
