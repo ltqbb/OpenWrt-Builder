@@ -38,22 +38,29 @@ jobs:
             echo "ERROR: Size must be between 512 and 32768 MB."
             exit 1
           fi
-          echo "EXT4 root partition size: ${ROOTFS_SIZE} MB"
+          echo "Root partition size: ${ROOTFS_SIZE} MB"
 
       # 2. 获取最新官方稳定版版本号
       - name: Get latest official OpenWrt stable version
         id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y jq zstd
 
-          API_URL="https://github.com"
+          GH_API="https://github.com"
+          REPO_PATH="repos/openwrt/openwrt/releases/latest"
+          API_URL="${GH_API}/${REPO_PATH}"
+
+          echo "Querying: $API_URL"
           curl -fsSL \
             --retry 3 \
             --retry-delay 5 \
             -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
             -H "User-Agent: OpenWrt-GitHub-Builder" \
             "$API_URL" \
             -o latest-release.json
@@ -75,8 +82,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          DL_HOST="https://openwrt.org"
           FILE="openwrt-imagebuilder-${VERSION}-x86-64.Linux-x86_64.tar.zst"
-          URL="https://openwrt.org{VERSION}/targets/x86/64/${FILE}"
+          URL="${DL_HOST}/releases/${VERSION}/targets/x86/64/${FILE}"
 
           echo "Downloading ImageBuilder: $URL"
           curl -fL --retry 3 --retry-delay 5 "$URL" -o imagebuilder.tar.zst
@@ -87,16 +95,23 @@ jobs:
 
       # 4. 下载最新版 Argon 主题及中文包到本地 packages 目录
       - name: Download Argon theme packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p imagebuilder/packages
 
-          ARGON_API="https://github.com"
+          GH_API="https://github.com"
+          ARGON_PATH="repos/jerrykuku/luci-theme-argon/releases/latest"
+          ARGON_API="${GH_API}/${ARGON_PATH}"
+
+          echo "Querying Argon release: $ARGON_API"
           curl -fsSL \
             --retry 3 \
             --retry-delay 5 \
             -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
             -H "User-Agent: OpenWrt-GitHub-Builder" \
             "$ARGON_API" \
             -o argon-release.json
@@ -115,6 +130,7 @@ jobs:
 
           if [[ -z "$THEME_URL" ]]; then
             echo "ERROR: Failed to find luci-theme-argon .$EXT download URL."
+            jq -r '.assets[].name' argon-release.json || true
             exit 1
           fi
 
@@ -244,10 +260,3 @@ jobs:
           path: |
             imagebuilder/bin/targets/x86/64/OpenWrt-UEFI-EXT4.img.gz
             imagebuilder/bin/targets/x86/64/OpenWrt-BIOS-EXT4.img.gz
-            imagebuilder/bin/targets/x86/64/OpenWrt-ROOTFS-EXT4.img.gz
-            imagebuilder/bin/targets/x86/64/OpenWrt-UEFI-SquashFS.img.gz
-            imagebuilder/bin/targets/x86/64/OpenWrt-BIOS-SquashFS.img.gz
-            imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
-            imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
-          if-no-files-found: error
-          retention-days: 14
