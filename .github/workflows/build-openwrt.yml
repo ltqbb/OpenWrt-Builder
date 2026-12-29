@@ -136,7 +136,6 @@ jobs:
 
           cd imagebuilder
 
-          # Base packages and Chinese language packs
           PACKAGES="luci luci-ssl \
           luci-i18n-base-zh-cn \
           luci-i18n-package-manager-zh-cn \
@@ -144,7 +143,6 @@ jobs:
           kmod-ixgbe \
           ethtool curl wget-ssl ca-bundle"
 
-          # Optional Docker and Dockerman
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES \
             dockerd docker containerd runc \
@@ -197,19 +195,16 @@ jobs:
           echo "Generated files:"
           find "$OUT" -maxdepth 1 -type f -printf '%f\n' | sort
 
-          # Find BIOS image
           mapfile -t BIOS_FILES < <(
             find "$OUT" -maxdepth 1 -type f \
               -name '*-generic-ext4-combined.img.gz' -print
           )
 
-          # Find UEFI image
           mapfile -t UEFI_FILES < <(
             find "$OUT" -maxdepth 1 -type f \
               -name '*-generic-ext4-combined-efi.img.gz' -print
           )
 
-          # Find rootfs image
           mapfile -t ROOTFS_FILES < <(
             find "$OUT" -maxdepth 1 -type f \
               -name '*-generic-ext4-rootfs.img.gz' -print
@@ -246,12 +241,10 @@ jobs:
           echo "Checking rootfs image..."
           test -s "$ROOTFS"
 
-          # Copy to stable filenames
           cp "$BIOS" "$OUT/OpenWrt-BIOS-EXT4.img.gz"
           cp "$UEFI" "$OUT/OpenWrt-UEFI-EXT4.img.gz"
           cp "$ROOTFS" "$OUT/OpenWrt-ROOTFS-EXT4.img.gz"
 
-          # Build information
           cat > "$OUT/BUILD-INFO.txt" <<EOF
           OpenWrt version: $VERSION
           Architecture: x86_64
@@ -268,7 +261,6 @@ jobs:
           Build date: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
           EOF
 
-          # Generate checksums
           cd "$OUT"
 
           sha256sum \
@@ -288,9 +280,9 @@ jobs:
             BUILD-INFO.txt \
             SHA256SUMS-custom.txt
 
-      # 8. Upload firmware artifacts
+      # 8. Upload firmware using Node.js 24
       - name: Upload firmware
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: OpenWrt-${{ steps.version.outputs.version }}-x86_64-EXT4
           path: |
