@@ -155,7 +155,7 @@ jobs:
           echo "OpenWrt version: $VERSION"
           echo "Architecture: x86_64"
           echo "Filesystem: EXT4"
-          echo "BIOS: Enabled"
+          echo "BIOS: Disabled"
           echo "UEFI: Enabled"
           echo "Root partition: ${ROOTFS_SIZE} MB"
           echo "Default LuCI language: Simplified Chinese"
@@ -195,11 +195,6 @@ jobs:
           echo "Generated files:"
           find "$OUT" -maxdepth 1 -type f -printf '%f\n' | sort
 
-          mapfile -t BIOS_FILES < <(
-            find "$OUT" -maxdepth 1 -type f \
-              -name '*-generic-ext4-combined.img.gz' -print
-          )
-
           mapfile -t UEFI_FILES < <(
             find "$OUT" -maxdepth 1 -type f \
               -name '*-generic-ext4-combined-efi.img.gz' -print
@@ -210,30 +205,20 @@ jobs:
               -name '*-generic-ext4-rootfs.img.gz' -print
           )
 
-          if (( ${#BIOS_FILES[@]} != 1 )); then
-            echo "ERROR: Expected exactly one BIOS image."
-            echo "Found: ${#BIOS_FILES[@]}"
-            exit 1
-          fi
-
           if (( ${#UEFI_FILES[@]} != 1 )); then
-            echo "ERROR: Expected exactly one UEFI image."
+            echo "ERROR: Expected exactly one EXT4 UEFI image."
             echo "Found: ${#UEFI_FILES[@]}"
             exit 1
           fi
 
           if (( ${#ROOTFS_FILES[@]} != 1 )); then
-            echo "ERROR: Expected exactly one rootfs image."
+            echo "ERROR: Expected exactly one EXT4 rootfs image."
             echo "Found: ${#ROOTFS_FILES[@]}"
             exit 1
           fi
 
-          BIOS="${BIOS_FILES[0]}"
           UEFI="${UEFI_FILES[0]}"
           ROOTFS="${ROOTFS_FILES[0]}"
-
-          echo "Checking BIOS image..."
-          test -s "$BIOS"
 
           echo "Checking UEFI image..."
           test -s "$UEFI"
@@ -241,7 +226,6 @@ jobs:
           echo "Checking rootfs image..."
           test -s "$ROOTFS"
 
-          cp "$BIOS" "$OUT/OpenWrt-BIOS-EXT4.img.gz"
           cp "$UEFI" "$OUT/OpenWrt-UEFI-EXT4.img.gz"
           cp "$ROOTFS" "$OUT/OpenWrt-ROOTFS-EXT4.img.gz"
 
@@ -249,7 +233,7 @@ jobs:
           OpenWrt version: $VERSION
           Architecture: x86_64
           Filesystem: EXT4
-          BIOS: Enabled
+          BIOS: Disabled
           UEFI: Enabled
           Root partition size: ${ROOTFS_SIZE} MB
           Default LuCI language: zh_cn
@@ -264,7 +248,6 @@ jobs:
           cd "$OUT"
 
           sha256sum \
-            OpenWrt-BIOS-EXT4.img.gz \
             OpenWrt-UEFI-EXT4.img.gz \
             OpenWrt-ROOTFS-EXT4.img.gz \
             > SHA256SUMS-custom.txt
@@ -274,7 +257,6 @@ jobs:
           echo "======================================"
 
           ls -lh \
-            OpenWrt-BIOS-EXT4.img.gz \
             OpenWrt-UEFI-EXT4.img.gz \
             OpenWrt-ROOTFS-EXT4.img.gz \
             BUILD-INFO.txt \
@@ -286,7 +268,6 @@ jobs:
         with:
           name: OpenWrt-${{ steps.version.outputs.version }}-x86_64-EXT4
           path: |
-            imagebuilder/bin/targets/x86/64/OpenWrt-BIOS-EXT4.img.gz
             imagebuilder/bin/targets/x86/64/OpenWrt-UEFI-EXT4.img.gz
             imagebuilder/bin/targets/x86/64/OpenWrt-ROOTFS-EXT4.img.gz
             imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
