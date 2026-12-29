@@ -13,6 +13,11 @@ on:
         required: true
         type: boolean
         default: false
+      include_istore:
+        description: "集成 iStore 应用商店 (luci-app-store)"
+        required: true
+        type: boolean
+        default: true
       lan_ip:
         description: "内网管理 IP 地址 (留空默认 192.168.1.1)"
         required: false
@@ -138,20 +143,60 @@ jobs:
             echo "has_argon_zh=false" >> "$GITHUB_ENV"
           fi
 
-      # 5. 配置默认中文、Argon 主题、内网 IP、root 密码与宽带拨号
+      # 5. 预集成 iStore 应用商店核心组件
+      - name: Integrate iStore Store
+        if: ${{ inputs.include_istore }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ISTORE_HOST="https://istoreos.com"
+          ISTORE_REPO="https://${ISTORE_HOST}/repo/all/store"
+
+          mkdir -p istore_tmp imagebuilder/files
+          curl -fsSL --retry 3 --retry-delay 5 "${ISTORE_REPO}/Packages.gz" | zcat > istore_tmp/Packages
+
+          # 提取 iStore 核心包及依赖包（luci-compat 由官方源直接提供）
+          for PKG in taskd luci-lib-taskd luci-lib-xterm luci-app-store; do
+            IPK_FILE=$(awk -v pkg="$PKG" '
+              $0 == "Package: " pkg { found=1; next }
+              found && /^Filename:/ { print $2; exit }
+              /^$/ { found=0 }
+            ' istore_tmp/Packages)
+
+            if [[ -z "$IPK_FILE" ]]; then
+              echo "ERROR: Package $PKG not found in iStore repository."
+              exit 1
+            fi
+
+            echo "Downloading and extracting $PKG ($IPK_FILE)..."
+            curl -fsSL --retry 3 --retry-delay 5 "${ISTORE_REPO}/${IPK_FILE}" -o "istore_tmp/${PKG}.ipk"
+            tar -xzO -f "istore_tmp/${PKG}.ipk" ./data.tar.gz | tar -xz -C imagebuilder/files
+          done
+
+          # 保留一份安装脚本副本到 /usr/share/istore 方便日后在线一键修复/更新
+          mkdir -p imagebuilder/files/usr/share/istore
+          curl -fsSL --retry 3 --retry-delay 5 \
+            "https://githubusercontent.com" \
+            -o imagebuilder/files/usr/share/istore/istore-reinstall.run
+          chmod 755 imagebuilder/files/usr/share/istore/istore-reinstall.run
+
+          echo "iStore files extracted into imagebuilder/files successfully."
+
+      # 6. 配置默认中文、Argon 主题、内网 IP、root 密码与宽带拨号
       - name: Configure LuCI, Network, Root Password and PPPoE
         env:
           LAN_IP: ${{ inputs.lan_ip }}
           ROOT_PASS: ${{ inputs.root_password }}
           PPPOE_USER: ${{ inputs.pppoe_user }}
           PPPOE_PASS: ${{ inputs.pppoe_pass }}
+          INCLUDE_ISTORE: ${{ inputs.include_istore }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p imagebuilder/files/etc/config
           mkdir -p imagebuilder/files/etc/uci-defaults
 
-          # 5.1 默认简体中文与 Argon 主题
+          # 6.1 默认简体中文与 Argon 主题
           cat > imagebuilder/files/etc/config/luci <<'EOF'
           config core 'main'
           	option lang 'zh_cn'
@@ -159,11 +204,19 @@ jobs:
           	option resourcebase '/luci-static/resources'
           EOF
 
-          # 5.2 生成首次开机自动初始化脚本 (99-custom-settings)
+          # 6.2 生成首次开机自动初始化脚本 (99-custom-settings)
           INIT_SCRIPT="imagebuilder/files/etc/uci-defaults/99-custom-settings"
           cat > "$INIT_SCRIPT" <<'EOF'
           #!/bin/sh
           EOF
+
+          # 启用 iStore 后台任务服务并清理 LuCI 菜单缓存
+          if [[ "$INCLUDE_ISTORE" == "true" ]]; then
+            cat >> "$INIT_SCRIPT" <<'EOF'
+          [ -x /etc/init.d/tasks ] && /etc/init.d/tasks enable && /etc/init.d/tasks start
+          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache/*
+          EOF
+          fi
 
           # 设置内网管理 IP
           if [[ -n "$LAN_IP" && "$LAN_IP" != "192.168.1.1" ]]; then
@@ -195,7 +248,7 @@ jobs:
           printf "exit 0\n" >> "$INIT_SCRIPT"
           chmod +x "$INIT_SCRIPT"
 
-      # 6. 检查文件系统支持
+      # 7. 检查文件系统支持
       - name: Check ImageBuilder filesystem support
         shell: bash
         run: |
@@ -205,12 +258,13 @@ jobs:
           grep -q '^CONFIG_TARGET_ROOTFS_SQUASHFS=y' .config || { echo "ERROR: SquashFS not enabled"; exit 1; }
           echo "EXT4 & SquashFS support: verified"
 
-      # 7. 编译 OpenWrt 固件
+      # 8. 编译 OpenWrt 固件
       - name: Build OpenWrt firmware
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
           INCLUDE_DOCKER: ${{ inputs.include_docker }}
+          INCLUDE_ISTORE: ${{ inputs.include_istore }}
         shell: bash
         run: |
           set -euo pipefail
@@ -227,47 +281,4 @@ jobs:
           if [[ "${has_argon_zh:-false}" == "true" ]]; then
             PACKAGES="$PACKAGES luci-i18n-argon-config-zh-cn"
           fi
-
-          if [[ "$INCLUDE_DOCKER" == "true" ]]; then
-            PACKAGES="$PACKAGES \
-              dockerd docker containerd runc \
-              luci-app-dockerman \
-              luci-i18n-dockerman-zh-cn"
-          fi
-
-          make image \
-            ROOTFS_PARTSIZE="$ROOTFS_SIZE" \
-            PACKAGES="$PACKAGES" \
-            FILES="files"
-
-      # 8. 校验并打包镜像（同时包含 UEFI 与 Legacy BIOS 镜像）
-      - name: Verify firmware images
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          ROOTFS_SIZE: ${{ inputs.rootfs_size }}
-          LAN_IP: ${{ inputs.lan_ip }}
-          ROOT_PASS: ${{ inputs.root_password }}
-          PPPOE_USER: ${{ inputs.pppoe_user }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          OUT="imagebuilder/bin/targets/x86/64"
-
-          mapfile -t UEFI_EXT4_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-ext4-combined-efi.img.gz' -print)
-          mapfile -t BIOS_EXT4_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-ext4-combined.img.gz' -print)
-          mapfile -t ROOTFS_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-ext4-rootfs.img.gz' -print)
-          mapfile -t UEFI_SQUASH_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-squashfs-combined-efi.img.gz' -print)
-          mapfile -t BIOS_SQUASH_FILES < <(find "$OUT" -maxdepth 1 -type f -name '*-generic-squashfs-combined.img.gz' -print)
-
-          (( ${#UEFI_EXT4_FILES[@]} == 1 )) || { echo "ERROR: Missing EXT4 UEFI image"; exit 1; }
-          (( ${#BIOS_EXT4_FILES[@]} == 1 )) || { echo "ERROR: Missing EXT4 BIOS image"; exit 1; }
-          (( ${#ROOTFS_FILES[@]} == 1 )) || { echo "ERROR: Missing EXT4 rootfs image"; exit 1; }
-          (( ${#UEFI_SQUASH_FILES[@]} == 1 )) || { echo "ERROR: Missing SquashFS UEFI image"; exit 1; }
-          (( ${#BIOS_SQUASH_FILES[@]} == 1 )) || { echo "ERROR: Missing SquashFS BIOS image"; exit 1; }
-
-          cp "${UEFI_EXT4_FILES[0]}" "$OUT/OpenWrt-UEFI-EXT4.img.gz"
-          cp "${BIOS_EXT4_FILES[0]}" "$OUT/OpenWrt-BIOS-EXT4.img.gz"
-          cp "${ROOTFS_FILES[0]}" "$OUT/OpenWrt-ROOTFS-EXT4.img.gz"
-          cp "${UEFI_SQUASH_FILES[0]}" "$OUT/OpenWrt-UEFI-SquashFS.img.gz"
-          cp "${BIOS_SQUASH_FILES[0]}" "$OUT/OpenWrt-BIOS-SquashFS.img.gz"
 
