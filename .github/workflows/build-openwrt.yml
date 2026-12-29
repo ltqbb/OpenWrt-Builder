@@ -181,7 +181,6 @@ jobs:
 
           # 设置宽带 PPPoE 拨号账号与密码
           if [[ -n "$PPPOE_USER" ]]; then
-            # 使用单引号转义防止密码中包含特殊符号
             ESC_USER=$(printf '%s' "$PPPOE_USER" | sed "s/'/'\\\\''/g")
             ESC_PASS=$(printf '%s' "$PPPOE_PASS" | sed "s/'/'\\\\''/g")
             cat >> "$INIT_SCRIPT" <<EOF
@@ -247,6 +246,8 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
           LAN_IP: ${{ inputs.lan_ip }}
+          ROOT_PASS: ${{ inputs.root_password }}
+          PPPOE_USER: ${{ inputs.pppoe_user }}
         shell: bash
         run: |
           set -euo pipefail
@@ -270,5 +271,3 @@ jobs:
           cp "${UEFI_SQUASH_FILES[0]}" "$OUT/OpenWrt-UEFI-SquashFS.img.gz"
           cp "${BIOS_SQUASH_FILES[0]}" "$OUT/OpenWrt-BIOS-SquashFS.img.gz"
 
-          cat > "$OUT/BUILD-INFO.txt" <<EOF
-          OpenWrt version: $VERSION
