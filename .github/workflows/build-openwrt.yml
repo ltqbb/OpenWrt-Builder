@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fL --retry 5 --retry-all-errors https://openwrt.org -o openwrt-index.html
+          curl -fL --retry 5 --retry-all-errors "https://openwrt.org" -o openwrt-index.html
           VERSION=$(
             grep -oE 'releases/[0-9]+\.[0-9]+\.[0-9]+/' openwrt-index.html |
             sed -E 's#releases/([^/]+)/#\1#' |
@@ -137,7 +137,6 @@ jobs:
           cp argon-packages/luci-theme-argon.apk "$ROOT/root/argon-install/"
           cp argon-packages/luci-i18n-argon-config-zh-cn.apk "$ROOT/root/argon-install/"
 
-          # 利用 uci-defaults 在首次开机时离线安装已预置的 APK 并设为默认主题
           cat > "$ROOT/etc/uci-defaults/99-install-argon" <<'EOF'
           #!/bin/sh
           LOG="/tmp/argon-install.log"
