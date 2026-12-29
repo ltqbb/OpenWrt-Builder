@@ -72,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           G1="api"; G2="github.com"
-          mkdir -p extra-apks
+          mkdir -p extra-apks tmp-extract
 
           download_gh_apks() {
             local repo="$1"
@@ -86,19 +86,38 @@ jobs:
               -o "$json_file"
             local ver
             ver=$(jq -r '.tag_name' "$json_file")
-            mapfile -t urls < <(jq -r '[.assets[] | select(.name | endswith(".apk") and (contains("zh-cn") or (contains("i18n") | not))) | .browser_download_url][]' "$json_file")
-            (( ${#urls[@]} > 0 )) || { echo "ERROR: No APK found for $repo"; exit 1; }
-            for u in "${urls[@]}"; do
-              fname=$(basename "$u")
-              curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$u" -o "extra-apks/${fname}"
-            done
+
+            # 1. 优先匹配直接发布的 .apk 文件（如 Argon 主题）
+            mapfile -t apk_urls < <(jq -r '[.assets[] | select(.name | endswith(".apk") and (contains("zh-cn") or (contains("i18n") | not))) | .browser_download_url][]' "$json_file")
+            if (( ${#apk_urls[@]} > 0 )); then
+              for u in "${apk_urls[@]}"; do
+                curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$u" -o "extra-apks/$(basename "$u")"
+              done
+            else
+              # 2. 匹配 sirpdboy 仓库打包的 x86_64 .tar.gz（排除 24.10 旧版 ipk 包，优先 25.12/snapshot apk 包）
+              local tar_url
+              tar_url=$(jq -r '[.assets[] | select(.name | contains("x86_64") and endswith(".tar.gz") and (contains("24.10") | not)) | .browser_download_url][0] // empty' "$json_file")
+              if [[ -z "$tar_url" ]]; then
+                echo "ERROR: No x86_64 APK archive found for $repo. Available assets:"
+                jq -r '.assets[].name' "$json_file"
+                exit 1
+              fi
+              rm -rf tmp-extract/*
+              curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$tar_url" -o "tmp-extract/pkg.tar.gz"
+              tar -xzf "tmp-extract/pkg.tar.gz" -C tmp-extract
+              find tmp-extract -type f -name '*.apk' \( -name '*zh-cn*' -o ! -name '*i18n*' \) -exec cp -f {} extra-apks/ \;
+            fi
+
             echo "${prefix}_ver=${ver}" >> "$GITHUB_OUTPUT"
           }
 
           download_gh_apks "jerrykuku/luci-theme-argon" "argon"
           download_gh_apks "sirpdboy/luci-app-netwizard" "netwizard"
           download_gh_apks "sirpdboy/luci-app-partexp" "partexp"
+
+          echo "Collected APKs:"
           ls -lh extra-apks/
+          test -n "$(ls -A extra-apks/*.apk 2>/dev/null)"
 
       - name: Configure System, LuCI and First-Boot APK Installer
         shell: bash
