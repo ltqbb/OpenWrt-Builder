@@ -117,7 +117,7 @@ jobs:
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
-      - name: Configure System, LuCI and Default Argon Theme
+      - name: Configure System, LuCI, Argon Theme and Docker Firewall
         shell: bash
         run: |
           set -euo pipefail
@@ -140,6 +140,19 @@ jobs:
           exit 0
           EOF
           chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
+
+          cat > "$ROOT/etc/uci-defaults/99-custom-docker-fw" <<'EOF'
+          #!/bin/sh
+          uci set firewall.docker_lan_fwd=forwarding
+          uci set firewall.docker_lan_fwd.src='lan'
+          uci set firewall.docker_lan_fwd.dest='docker'
+          uci set firewall.lan_docker_fwd=forwarding
+          uci set firewall.lan_docker_fwd.src='docker'
+          uci set firewall.lan_docker_fwd.dest='lan'
+          uci commit firewall
+          exit 0
+          EOF
+          chmod 755 "$ROOT/etc/uci-defaults/99-custom-docker-fw"
 
       - name: Build OpenWrt firmware
         shell: bash
