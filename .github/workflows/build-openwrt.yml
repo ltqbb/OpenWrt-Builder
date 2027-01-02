@@ -365,6 +365,26 @@ jobs:
               exit 1
             fi
 
+            # The iStoreOS APK indexes are signed with iStoreOS's own key.
+            # OpenWrt ImageBuilder does not trust that key by default, which
+            # causes "UNTRUSTED signature" and makes every iStore package look
+            # like "no such package". Fetch the public key from the same
+            # official repository used by iStoreOS and trust it only for APK
+            # repository signature verification.
+            mkdir -p keys files/etc/apk/keys
+            ISTORE_KEY_URL="https://istore.istoreos.com/repo-apk/istore-apk.pem"
+            if ! curl -fL --retry 5 "$ISTORE_KEY_URL" -o keys/istore.pem; then
+              ISTORE_KEY_URL="https://repo.istoreos.com/repo-apk/istore-apk.pem"
+              curl -fL --retry 5 "$ISTORE_KEY_URL" -o keys/istore.pem
+            fi
+            grep -q -- "-----BEGIN PUBLIC KEY-----" keys/istore.pem || {
+              echo "ERROR: Downloaded iStoreOS APK signing key is not a PEM public key."
+              exit 1
+            }
+            openssl pkey -pubin -in keys/istore.pem -noout
+            install -m 0644 keys/istore.pem files/etc/apk/keys/istore.pem
+            echo "Installed iStoreOS APK signing key for ImageBuilder and target firmware."
+
             # iStoreOS splits its APK repository into architecture-specific and
             # architecture-independent feeds. QuickStart's UI and iStore have
             # dependencies outside the store feed, so register the official
