@@ -28,6 +28,11 @@ on:
         required: true
         type: boolean
         default: true
+      include_quickstart:
+        description: "Install official iStoreOS QuickStart network wizard (x86_64)"
+        required: true
+        type: boolean
+        default: true
       enable_pppoe:
         description: "Enable PPPoE on WAN (enter ISP credentials in LuCI after first boot)"
         required: true
@@ -177,6 +182,44 @@ jobs:
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
+      - name: Download official iStoreOS QuickStart packages
+        if: ${{ inputs.include_quickstart }}
+        id: quickstart
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="0.19.4"
+          ARCHIVE="quickstart-${VERSION}-x86_64-ipk-apk.tar.gz"
+          URL="https://github.com/istoreos/quickstart/releases/download/v${VERSION}/${ARCHIVE}"
+          EXPECTED_SHA256="a2bf39c4cc3d8803f62b3db0ee435647b46ece16b50da1c9d4b7173768c030f2"
+
+          mkdir -p quickstart-release imagebuilder/packages
+          curl -fL --retry 5 -H "User-Agent: OpenWrt-Builder" "$URL" -o "quickstart-release/${ARCHIVE}"
+          echo "${EXPECTED_SHA256}  quickstart-release/${ARCHIVE}" | sha256sum -c -
+          tar -tzf "quickstart-release/${ARCHIVE}" >/dev/null
+          tar -xzf "quickstart-release/${ARCHIVE}" -C quickstart-release
+
+          mapfile -t APK_FILES < <(find quickstart-release -type f -name '*.apk' -print)
+          (( ${#APK_FILES[@]} > 0 )) || { echo "ERROR: QuickStart release contains no APK packages."; exit 1; }
+          for package in quickstart quickstart-netpolicy luci-app-quickstart; do
+            found=false
+            for apk_file in "${APK_FILES[@]}"; do
+              apk_name="$(basename "$apk_file")"
+              if [[ "$apk_name" == "${package}_"*.apk ]]; then
+                found=true
+                break
+              fi
+            done
+            if [[ "$found" != "true" ]]; then
+              echo "ERROR: Required QuickStart APK not found: ${package}"
+              exit 1
+            fi
+          done
+          cp -f "${APK_FILES[@]}" imagebuilder/packages/
+          printf 'QuickStart version: %s\n' "$VERSION"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "QuickStart APK packages copied into ImageBuilder package directory."
+
       - name: Configure System, LuCI, Network and Docker Firewall
         shell: bash
         env:
@@ -283,12 +326,16 @@ jobs:
         env:
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
           INCLUDE_DOCKER: ${{ inputs.include_docker }}
+          INCLUDE_QUICKSTART: ${{ inputs.include_quickstart }}
         run: |
           set -euo pipefail
           cd imagebuilder
           PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn luci-proto-ppp ppp ppp-mod-pppoe kmod-pppoe kmod-ixgbe kmod-kvm-intel kmod-kvm-amd kmod-kvm-x86 kmod-fuse kmod-veth kmod-tun ip-full ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
+          fi
+          if [[ "$INCLUDE_QUICKSTART" == "true" ]]; then
+            PACKAGES="$PACKAGES quickstart quickstart-netpolicy luci-app-quickstart"
           fi
           make image PROFILE="generic" ROOTFS_PARTSIZE="$ROOTFS_SIZE" PACKAGES="$PACKAGES" FILES="files"
 
@@ -312,8 +359,8 @@ jobs:
           # Convert SquashFS EFI image to PVE native QCOW2 format
           qemu-img convert -f raw -O qcow2 "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.qcow2"
 
-          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nPPPoE: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s\nPartExp: %s\nDocker: %s\n" \
-            "$VERSION" "${{ inputs.lan_ip }}" "${{ inputs.enable_pppoe }}" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nPPPoE: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s\nPartExp: %s\nDocker: %s\nQuickStart: %s\n" \
+            "$VERSION" "${{ inputs.lan_ip }}" "${{ inputs.enable_pppoe }}" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" "${{ steps.quickstart.outputs.version || 'disabled' }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
           sha256sum \
             openwrt-x86-64-generic-squashfs-combined-efi.img.gz \
