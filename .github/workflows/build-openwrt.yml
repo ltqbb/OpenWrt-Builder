@@ -3,6 +3,21 @@ name: Build Official OpenWrt x86_64
 on:
   workflow_dispatch:
     inputs:
+      openwrt_version:
+        description: "Select OpenWrt version (25.12+ only, default: latest)"
+        required: true
+        type: choice
+        default: "latest"
+        options:
+          - "latest"
+          - "25.12.7"
+          - "25.12.6"
+          - "25.12.5"
+          - "25.12.4"
+          - "25.12.3"
+          - "25.12.2"
+          - "25.12.1"
+          - "25.12.0"
       rootfs_size:
         description: "Root partition size in MB (512-32768)"
         required: true
@@ -19,16 +34,29 @@ permissions:
 
 jobs:
   build:
-    name: Build Latest Official OpenWrt x86_64
+    name: Build Official OpenWrt x86_64
     runs-on: ubuntu-24.04
     steps:
       - name: Check build parameters
         shell: bash
         env:
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+          INPUT_VERSION: ${{ inputs.openwrt_version }}
         run: |
           set -euo pipefail
           [[ "$ROOTFS_SIZE" =~ ^[0-9]+$ ]] && (( ROOTFS_SIZE >= 512 && ROOTFS_SIZE <= 32768 ))
+          if [[ "$INPUT_VERSION" != "latest" ]]; then
+            [[ "$INPUT_VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-rc[0-9]+)?$ ]] || {
+              echo "ERROR: Invalid version format '$INPUT_VERSION'."
+              exit 1
+            }
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            if (( MAJOR < 25 || (MAJOR == 25 && MINOR < 12) )); then
+              echo "ERROR: Only OpenWrt 25.12.0 and newer are supported."
+              exit 1
+            fi
+          fi
 
       - name: Install build dependencies
         shell: bash
@@ -36,16 +64,23 @@ jobs:
           set -euo pipefail
           sudo apt-get update && sudo apt-get install -y curl jq zstd gzip coreutils tar unzip qemu-utils
 
-      - name: Get latest official OpenWrt stable version
+      - name: Resolve OpenWrt target version
         id: version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.openwrt_version }}
         run: |
           set -euo pipefail
-          H1="downloads"; H2="openwrt.org"
-          curl -fL --retry 5 "https://${H1}.${H2}/" -o openwrt-index.html
-          VERSION=$(grep -oE 'releases/[0-9]+\.[0-9]+\.[0-9]+/' openwrt-index.html | sed -E 's#releases/([^/]+)/#\1#' | sort -Vu | tail -n 1)
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "Latest version: $VERSION"
+          if [[ "$INPUT_VERSION" == "latest" ]]; then
+            H1="downloads"; H2="openwrt.org"
+            curl -fL --retry 5 "https://${H1}.${H2}/" -o openwrt-index.html
+            VERSION=$(grep -oE 'releases/[0-9]+\.[0-9]+\.[0-9]+/' openwrt-index.html | sed -E 's#releases/([^/]+)/#\1#' | sort -Vu | tail -n 1)
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            echo "Auto-detected latest stable version: $VERSION"
+          else
+            VERSION="$INPUT_VERSION"
+            echo "Using selected version: $VERSION"
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Download official ImageBuilder
@@ -197,17 +232,3 @@ jobs:
             openwrt-x86-64-generic-squashfs-combined-efi.qcow2 \
             openwrt-x86-64-generic-ext4-combined-efi.img.gz > SHA256SUMS-custom.txt
 
-      - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: OpenWrt-${{ steps.version.outputs.version }}-x86_64-EFI
-          path: |
-            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img.gz
-            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img
-            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.qcow2
-            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz
-            imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
-            imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
