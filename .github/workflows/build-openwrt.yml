@@ -316,56 +316,65 @@ jobs:
           sed -i "s/__LAN_IP__/${LAN_IP}/g" "$ROOT/etc/uci-defaults/98-custom-system"
           chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
 
-          # QuickStart's web UI chooses its language in the browser. Force the
-          # browser locale to Simplified Chinese before its frontend scripts run.
-          # This avoids depending on a separate translation APK that is not
-          # available in the current iStoreOS APK feed.
+          # Fix QuickStart language selection and generate a real Simplified Chinese map.
+          # The upstream zh-cn.json is empty; derive its keys from the Chinese source
+          # strings in en.json, mapping each source string to itself.
           cat > "$ROOT/etc/uci-defaults/96-quickstart-zh-cn" <<'EOF'
           #!/bin/sh
-          set -u
+          set -eu
           WEBROOT='/www/luci-static/quickstart'
-          [ -d "$WEBROOT" ] || {
-            logger -t quickstart-zh-cn 'QuickStart web root not found; locale override skipped.'
-            exit 0
-          }
+          EN="$WEBROOT/i18n/en.json"
+          ZH="$WEBROOT/i18n/zh-cn.json"
+          HOME='/usr/lib/lua/luci/view/quickstart/home.htm'
 
-          FOUND=0
-          find "$WEBROOT" -type f -name '*.html' | while IFS= read -r html; do
-            [ -f "$html" ] || continue
-            if grep -q 'OPENWRT_FORCE_ZH_CN' "$html"; then
-              FOUND=1
-              continue
-            fi
-            tmp="${html}.zhcn.$$"
-            if awk '
-              BEGIN { inserted = 0 }
-              {
-                lower = tolower($0)
-                if (!inserted && match(lower, /<head[^>]*>/)) {
-                  pos = RSTART
-                  len = RLENGTH
-                  print substr($0, 1, pos + len - 1) "<script id=\"OPENWRT_FORCE_ZH_CN\">try{Object.defineProperty(Navigator.prototype,\"language\",{get:function(){return \"zh-CN\"},configurable:true});Object.defineProperty(Navigator.prototype,\"languages\",{get:function(){return [\"zh-CN\",\"zh\"]},configurable:true});}catch(e){console.warn(\"QuickStart zh-CN locale override failed\",e);}</script>" substr($0, pos + len)
-                  inserted = 1
-                } else {
-                  print
-                }
-              }
-              END { if (!inserted) exit 3 }
-            ' "$html" > "$tmp"; then
-              if grep -q 'OPENWRT_FORCE_ZH_CN' "$tmp"; then
-                chmod --reference="$html" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
-                chown --reference="$html" "$tmp" 2>/dev/null || true
-                mv -f "$tmp" "$html"
-                logger -t quickstart-zh-cn "Applied zh-CN browser locale override to $html"
-                FOUND=1
-              else
-                rm -f "$tmp"
-              fi
-            else
-              rm -f "$tmp"
-            fi
-          done
+          [ -f "$EN" ] || exit 0
+          mkdir -p "$WEBROOT/i18n"
 
+          # Use LuCI's bundled Lua JSON parser; no extra package is required.
+          lua - "$EN" "$ZH" <<'LUA'
+          local jsonc = require("luci.jsonc")
+          local input = assert(io.open(arg[1], "r"))
+          local source = jsonc.parse(input:read("*a"))
+          input:close()
+          assert(type(source) == "table" and type(source.en) == "table", "Invalid QuickStart en.json")
+          local translated = {}
+          for key, _ in pairs(source.en) do
+              translated[key] = key
+          end
+          local output = assert(io.open(arg[2] .. ".tmp", "w"))
+          output:write(assert(jsonc.stringify({["zh-cn"] = translated})))
+          output:write("\n")
+          output:close()
+          assert(os.rename(arg[2] .. ".tmp", arg[2]))
+          LUA
+
+          # If no dedicated quickstart_vue_lang translation exists, follow LuCI's
+          # configured language instead of unconditionally falling back to English.
+          if [ -f "$HOME" ] && ! grep -q 'QUICKSTART_LANG_FALLBACK_ZH_CN' "$HOME"; then
+            lua - "$HOME" <<'LUA'
+          local path = arg[1]
+          local f = assert(io.open(path, "r"))
+          local content = f:read("*a")
+          f:close()
+          local old = 'lang = "en"'
+          local replacement = [[-- QUICKSTART_LANG_FALLBACK_ZH_CN
+                  local uci = require("luci.model.uci").cursor()
+                  local configured = uci:get("luci", "main", "lang") or "en"
+                  if configured == "zh_cn" or configured == "zh-cn" then
+                      lang = "zh-cn"
+                  else
+                      lang = "en"
+                  end]]
+          local updated, count = content:gsub(old, function() return replacement end, 1)
+          assert(count == 1, "QuickStart home.htm language fallback pattern not found")
+          local out = assert(io.open(path .. ".tmp", "w"))
+          out:write(updated)
+          out:close()
+          assert(os.rename(path .. ".tmp", path))
+          LUA
+          fi
+
+          logger -t quickstart-zh-cn 'Generated Simplified Chinese translations and fixed language fallback.'
           exit 0
           EOF
           chmod 755 "$ROOT/etc/uci-defaults/96-quickstart-zh-cn"
@@ -472,7 +481,7 @@ jobs:
           # Convert SquashFS EFI image to PVE native QCOW2 format
           qemu-img convert -f raw -O qcow2 "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.qcow2"
 
-          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s (default)\nOpenWrt Bootstrap theme: included as selectable backup\nPartExp: %s\nDocker: %s\nQuickStart: %s\nQuickStart language: zh-CN browser locale override included (verify in UI)\n" \
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s (default)\nOpenWrt Bootstrap theme: included as selectable backup\nPartExp: %s\nDocker: %s\nQuickStart: %s\nQuickStart language: generated zh-cn translation map and LuCI language fallback\n" \
             "$VERSION" "${{ inputs.lan_ip }}" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" "${{ steps.quickstart.outputs.version || 'disabled' }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
           sha256sum \
