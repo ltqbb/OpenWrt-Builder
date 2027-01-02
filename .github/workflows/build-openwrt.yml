@@ -214,7 +214,10 @@ jobs:
             matches=()
             for apk_file in "${APK_FILES[@]}"; do
               apk_name="$(basename "$apk_file")"
-              if [[ "$apk_name" == "${package}-"*.apk || "$apk_name" == "${package}_"*.apk ]]; then
+              # Require a version number immediately after the package-name
+              # separator. This prevents quickstart-netpolicy-* from being
+              # mistaken for quickstart-*.
+              if [[ "$apk_name" =~ ^${package}[-_][0-9][^/]*\.apk$ ]]; then
                 matches+=("$apk_file")
               fi
             done
