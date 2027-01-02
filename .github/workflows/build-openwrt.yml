@@ -39,7 +39,7 @@ on:
         type: string
         default: "192.168.1.1"
       root_password:
-        description: "Root password (min 12 chars; visible to repository users with Actions access; do not reuse)"
+        description: "Root password (no minimum length; must not be empty; visible to users with Actions access)"
         required: true
         type: string
 
@@ -57,8 +57,17 @@ jobs:
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
           INPUT_VERSION: ${{ inputs.openwrt_version }}
           LAN_IP: ${{ inputs.lan_ip }}
+          ROOT_PASSWORD: ${{ inputs.root_password }}
         run: |
           set -euo pipefail
+          if [[ -z "$ROOT_PASSWORD" ]]; then
+            echo "ERROR: Root password must not be empty."
+            exit 1
+          fi
+          if [[ "$ROOT_PASSWORD" == *$'\n'* || "$ROOT_PASSWORD" == *$'\r'* ]]; then
+            echo "ERROR: Root password must be a single line."
+            exit 1
+          fi
           [[ "$ROOTFS_SIZE" =~ ^[0-9]+$ ]] && (( ROOTFS_SIZE >= 512 && ROOTFS_SIZE <= 32768 ))
           python3 -c 'import ipaddress, os; ip=ipaddress.IPv4Address(os.environ["LAN_IP"]); assert not ip.is_unspecified and not ip.is_multicast and not ip.is_loopback, "LAN_IP must be a usable unicast IPv4 address"'
           if [[ "$INPUT_VERSION" != "latest" ]]; then
@@ -78,7 +87,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y curl jq zstd gzip coreutils tar unzip qemu-utils
+          sudo apt-get update && sudo apt-get install -y curl jq zstd gzip coreutils tar unzip qemu-utils openssl
 
       - name: Resolve OpenWrt target version
         id: version
@@ -168,45 +177,38 @@ jobs:
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
-      - name: Generate root password hash
-        id: rootpass
+      - name: Configure System, LuCI, Network and Docker Firewall
         shell: bash
         env:
+          LAN_IP: ${{ inputs.lan_ip }}
+          ENABLE_PPPOE: ${{ inputs.enable_pppoe }}
           ROOT_PASSWORD: ${{ inputs.root_password }}
         run: |
           set -euo pipefail
-          if (( ${#ROOT_PASSWORD} < 12 )); then
-            echo "ERROR: Root password must contain at least 12 characters."
+          ROOT="imagebuilder/files"
+          mkdir -p "$ROOT/etc/config" "$ROOT/etc/uci-defaults"
+
+          # Generate the password hash in this same step. Do not pass a secret
+          # through GITHUB_OUTPUT: GitHub may suppress secret-valued step outputs.
+          # There is deliberately NO minimum or maximum password-length check.
+          if [[ -z "$ROOT_PASSWORD" ]]; then
+            echo "ERROR: Root password must not be empty."
             exit 1
           fi
           if [[ "$ROOT_PASSWORD" == *$'\n'* || "$ROOT_PASSWORD" == *$'\r'* ]]; then
             echo "ERROR: Root password must be a single line."
             exit 1
           fi
-          # Mask it in subsequent Actions logs. This does not hide workflow inputs
-          # from people who can view this repository's Actions run metadata.
           echo "::add-mask::$ROOT_PASSWORD"
-          ROOT_HASH="$(printf '%s' "$ROOT_PASSWORD" | openssl passwd -6 -stdin)"
+          ROOT_PASSWORD_HASH="$(printf '%s' "$ROOT_PASSWORD" | openssl passwd -6 -stdin)"
           unset ROOT_PASSWORD
-          if [[ ! "$ROOT_HASH" =~ ^\$6\$[A-Za-z0-9./]+\$[A-Za-z0-9./]+$ ]]; then
+          if [[ ! "$ROOT_PASSWORD_HASH" =~ ^\$6\$[A-Za-z0-9./]+\$[A-Za-z0-9./]+$ ]]; then
             echo "ERROR: Failed to generate a SHA-512 password hash."
             exit 1
           fi
-          echo "::add-mask::$ROOT_HASH"
-          echo "hash=$ROOT_HASH" >> "$GITHUB_OUTPUT"
+          echo "::add-mask::$ROOT_PASSWORD_HASH"
 
-      - name: Configure System, LuCI, Network and Docker Firewall
-        shell: bash
-        env:
-          LAN_IP: ${{ inputs.lan_ip }}
-          ENABLE_PPPOE: ${{ inputs.enable_pppoe }}
-          ROOT_PASSWORD_HASH: ${{ steps.rootpass.outputs.hash }}
-        run: |
-          set -euo pipefail
-          ROOT="imagebuilder/files"
-          mkdir -p "$ROOT/etc/config" "$ROOT/etc/uci-defaults"
-
-          # Set the root password on first boot using a SHA-512 crypt hash.
+          # Set the root password on first boot using the SHA-512 crypt hash.
           # The plaintext password is never written into the firmware files.
           cat > "$ROOT/etc/uci-defaults/97-set-root-password" <<'EOF'
           #!/bin/sh
@@ -220,6 +222,7 @@ jobs:
           exit 0
           EOF
           sed -i "s|__ROOT_PASSWORD_HASH__|${ROOT_PASSWORD_HASH}|g" "$ROOT/etc/uci-defaults/97-set-root-password"
+          unset ROOT_PASSWORD_HASH
           chmod 700 "$ROOT/etc/uci-defaults/97-set-root-password"
 
           printf "config core 'main'\n\toption lang 'zh_cn'\n\toption mediaurlbase '/luci-static/argon'\n\toption resourcebase '/luci-static/resources'\n" > "$ROOT/etc/config/luci"
