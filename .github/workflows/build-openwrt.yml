@@ -356,7 +356,36 @@ jobs:
             PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
           fi
           if [[ "$INCLUDE_QUICKSTART" == "true" ]]; then
-            PACKAGES="$PACKAGES quickstart quickstart-netpolicy luci-app-quickstart"
+            # luci-app-quickstart declares a hard dependency on luci-app-store.
+            # The package is not part of the vanilla OpenWrt feeds, so add the
+            # official iStoreOS APK store feed. It also provides luci-lib-taskd
+            # and other iStore-specific dependencies required by luci-app-store.
+            if [[ ! -f repositories ]]; then
+              echo "ERROR: ImageBuilder repositories file is missing; cannot add iStoreOS APK feeds."
+              exit 1
+            fi
+
+            # iStoreOS splits its APK repository into architecture-specific and
+            # architecture-independent feeds. QuickStart's UI and iStore have
+            # dependencies outside the store feed, so register the official
+            # x86_64 NAS, common LuCI, store, metadata and compatibility feeds.
+            ISTORE_REPOS=(
+              "https://istore.istoreos.com/repo-apk/x86_64/nas/packages.adb"
+              "https://istore.istoreos.com/repo-apk/all/nas_luci/packages.adb"
+              "https://istore.istoreos.com/repo-apk/all/store/packages.adb"
+              "https://istore.istoreos.com/repo-apk/all/meta/packages.adb"
+              "https://istore.istoreos.com/repo-apk/all/compat/packages.adb"
+            )
+            for repo in "${ISTORE_REPOS[@]}"; do
+              if ! grep -qxF "$repo" repositories; then
+                printf '%s\n' "$repo" >> repositories
+              fi
+              echo "Added iStoreOS APK feed: $repo"
+            done
+
+            # Install iStore and its declared runtime helpers explicitly. APK
+            # still resolves and validates their transitive dependencies.
+            PACKAGES="$PACKAGES quickstart quickstart-netpolicy luci-app-quickstart luci-app-store luci-lib-taskd luci-lib-xterm taskd luci-compat"
           fi
           make image PROFILE="generic" ROOTFS_PARTSIZE="$ROOTFS_SIZE" PACKAGES="$PACKAGES" FILES="files"
 
