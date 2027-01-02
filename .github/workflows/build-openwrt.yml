@@ -283,7 +283,7 @@ jobs:
           unset ROOT_PASSWORD_HASH
           chmod 700 "$ROOT/etc/uci-defaults/97-set-root-password"
 
-          printf "config core 'main'\n\toption lang 'zh_cn'\n\toption mediaurlbase '/luci-static/argon'\n\toption resourcebase '/luci-static/resources'\n" > "$ROOT/etc/config/luci"
+          printf "config core 'main'\n\toption lang 'zh_cn'\n\toption mediaurlbase '/luci-static/argon'\n\toption resourcebase '/luci-static/resources'\n\nconfig themes 'themes'\n\toption Bootstrap '/luci-static/bootstrap'\n" > "$ROOT/etc/config/luci"
 
           cat > "$ROOT/etc/uci-defaults/98-custom-system" <<'EOF'
           #!/bin/sh
@@ -304,16 +304,71 @@ jobs:
           uci set system.@system[0].timezone='CST-8' || true
           uci commit system || true
 
-          # LuCI language and Argon asset path. Do not write a nonexistent
-          # luci.themes section: the build creates luci.main only.
+          # Keep Argon as the default, and register the original OpenWrt
+          # Bootstrap theme as an alternate choice in LuCI's theme selector.
           uci set luci.main.lang='zh_cn' || true
           uci set luci.main.mediaurlbase='/luci-static/argon' || true
+          uci set luci.themes.Bootstrap='/luci-static/bootstrap' || true
           uci commit luci || true
 
           exit 0
           EOF
           sed -i "s/__LAN_IP__/${LAN_IP}/g" "$ROOT/etc/uci-defaults/98-custom-system"
           chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
+
+          # QuickStart's web UI chooses its language in the browser. Force the
+          # browser locale to Simplified Chinese before its frontend scripts run.
+          # This avoids depending on a separate translation APK that is not
+          # available in the current iStoreOS APK feed.
+          cat > "$ROOT/etc/uci-defaults/96-quickstart-zh-cn" <<'EOF'
+          #!/bin/sh
+          set -u
+          WEBROOT='/www/luci-static/quickstart'
+          [ -d "$WEBROOT" ] || {
+            logger -t quickstart-zh-cn 'QuickStart web root not found; locale override skipped.'
+            exit 0
+          }
+
+          FOUND=0
+          find "$WEBROOT" -type f -name '*.html' | while IFS= read -r html; do
+            [ -f "$html" ] || continue
+            if grep -q 'OPENWRT_FORCE_ZH_CN' "$html"; then
+              FOUND=1
+              continue
+            fi
+            tmp="${html}.zhcn.$$"
+            if awk '
+              BEGIN { inserted = 0 }
+              {
+                lower = tolower($0)
+                if (!inserted && match(lower, /<head[^>]*>/)) {
+                  pos = RSTART
+                  len = RLENGTH
+                  print substr($0, 1, pos + len - 1) "<script id=\"OPENWRT_FORCE_ZH_CN\">try{Object.defineProperty(Navigator.prototype,\"language\",{get:function(){return \"zh-CN\"},configurable:true});Object.defineProperty(Navigator.prototype,\"languages\",{get:function(){return [\"zh-CN\",\"zh\"]},configurable:true});}catch(e){console.warn(\"QuickStart zh-CN locale override failed\",e);}</script>" substr($0, pos + len)
+                  inserted = 1
+                } else {
+                  print
+                }
+              }
+              END { if (!inserted) exit 3 }
+            ' "$html" > "$tmp"; then
+              if grep -q 'OPENWRT_FORCE_ZH_CN' "$tmp"; then
+                chmod --reference="$html" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
+                chown --reference="$html" "$tmp" 2>/dev/null || true
+                mv -f "$tmp" "$html"
+                logger -t quickstart-zh-cn "Applied zh-CN browser locale override to $html"
+                FOUND=1
+              else
+                rm -f "$tmp"
+              fi
+            else
+              rm -f "$tmp"
+            fi
+          done
+
+          exit 0
+          EOF
+          chmod 755 "$ROOT/etc/uci-defaults/96-quickstart-zh-cn"
 
           cat > "$ROOT/etc/uci-defaults/99-custom-docker-fw" <<'EOF'
           #!/bin/sh
@@ -337,7 +392,7 @@ jobs:
         run: |
           set -euo pipefail
           cd imagebuilder
-          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe kmod-kvm-intel kmod-kvm-amd kmod-kvm-x86 kmod-fuse kmod-veth kmod-tun ip-full ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
+          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-theme-bootstrap luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe kmod-kvm-intel kmod-kvm-amd kmod-kvm-x86 kmod-fuse kmod-veth kmod-tun ip-full ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
           fi
@@ -393,7 +448,7 @@ jobs:
             # still resolves and validates their transitive dependencies.
             # Install the Simplified Chinese translation separately; the QuickStart
             # release archive contains the app/backend APKs but not this language APK.
-            PACKAGES="$PACKAGES quickstart quickstart-netpolicy luci-app-quickstart luci-i18n-quickstart-zh-cn luci-app-store luci-lib-taskd luci-lib-xterm taskd luci-compat"
+            PACKAGES="$PACKAGES quickstart quickstart-netpolicy luci-app-quickstart luci-app-store luci-lib-taskd luci-lib-xterm taskd luci-compat"
           fi
           make image PROFILE="generic" ROOTFS_PARTSIZE="$ROOTFS_SIZE" PACKAGES="$PACKAGES" FILES="files"
 
@@ -417,7 +472,7 @@ jobs:
           # Convert SquashFS EFI image to PVE native QCOW2 format
           qemu-img convert -f raw -O qcow2 "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.qcow2"
 
-          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s\nPartExp: %s\nDocker: %s\nQuickStart: %s\nQuickStart language: Simplified Chinese\n" \
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s (default)\nOpenWrt Bootstrap theme: included as selectable backup\nPartExp: %s\nDocker: %s\nQuickStart: %s\nQuickStart language: zh-CN browser locale override included (verify in UI)\n" \
             "$VERSION" "${{ inputs.lan_ip }}" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" "${{ steps.quickstart.outputs.version || 'disabled' }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
           sha256sum \
