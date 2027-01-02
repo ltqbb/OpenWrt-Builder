@@ -199,23 +199,41 @@ jobs:
           tar -tzf "quickstart-release/${ARCHIVE}" >/dev/null
           tar -xzf "quickstart-release/${ARCHIVE}" -C quickstart-release
 
-          mapfile -t APK_FILES < <(find quickstart-release -type f -name '*.apk' -print)
-          (( ${#APK_FILES[@]} > 0 )) || { echo "ERROR: QuickStart release contains no APK packages."; exit 1; }
-          for package in quickstart quickstart-netpolicy luci-app-quickstart; do
-            found=false
+          mapfile -t APK_FILES < <(find quickstart-release -type f -iname '*.apk' -print | sort)
+          if (( ${#APK_FILES[@]} == 0 )); then
+            echo "ERROR: QuickStart release contains no APK packages."
+            echo "Archive contents (first 200 entries):"
+            tar -tzf "quickstart-release/${ARCHIVE}" | head -n 200 || true
+            exit 1
+          fi
+
+          # APK package archives may use either NAME-VERSION.apk or
+          # NAME_VERSION.apk. Match the package name, not a fixed separator.
+          REQUIRED_PACKAGES=(quickstart quickstart-netpolicy luci-app-quickstart)
+          for package in "${REQUIRED_PACKAGES[@]}"; do
+            matches=()
             for apk_file in "${APK_FILES[@]}"; do
               apk_name="$(basename "$apk_file")"
-              if [[ "$apk_name" == "${package}_"*.apk ]]; then
-                found=true
-                break
+              if [[ "$apk_name" == "${package}-"*.apk || "$apk_name" == "${package}_"*.apk ]]; then
+                matches+=("$apk_file")
               fi
             done
-            if [[ "$found" != "true" ]]; then
+            if (( ${#matches[@]} == 0 )); then
               echo "ERROR: Required QuickStart APK not found: ${package}"
+              echo "APK files actually found in the release archive:"
+              printf '  %s\n' "${APK_FILES[@]}"
+              echo "Archive file list (first 200 entries):"
+              tar -tzf "quickstart-release/${ARCHIVE}" | head -n 200 || true
               exit 1
             fi
+            if (( ${#matches[@]} > 1 )); then
+              echo "ERROR: Multiple APK files found for ${package}; refusing an ambiguous selection:"
+              printf '  %s\n' "${matches[@]}"
+              exit 1
+            fi
+            cp -f "${matches[0]}" imagebuilder/packages/
+            echo "Selected QuickStart package: $(basename "${matches[0]}")"
           done
-          cp -f "${APK_FILES[@]}" imagebuilder/packages/
           printf 'QuickStart version: %s\n' "$VERSION"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "QuickStart APK packages copied into ImageBuilder package directory."
