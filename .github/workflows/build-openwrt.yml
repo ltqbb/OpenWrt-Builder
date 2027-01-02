@@ -38,6 +38,10 @@ on:
         required: true
         type: string
         default: "192.168.1.1"
+      root_password:
+        description: "Root password (min 12 chars; visible to repository users with Actions access; do not reuse)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -164,46 +168,95 @@ jobs:
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
+      - name: Generate root password hash
+        id: rootpass
+        shell: bash
+        env:
+          ROOT_PASSWORD: ${{ inputs.root_password }}
+        run: |
+          set -euo pipefail
+          if (( ${#ROOT_PASSWORD} < 12 )); then
+            echo "ERROR: Root password must contain at least 12 characters."
+            exit 1
+          fi
+          if [[ "$ROOT_PASSWORD" == *$'\n'* || "$ROOT_PASSWORD" == *$'\r'* ]]; then
+            echo "ERROR: Root password must be a single line."
+            exit 1
+          fi
+          # Mask it in subsequent Actions logs. This does not hide workflow inputs
+          # from people who can view this repository's Actions run metadata.
+          echo "::add-mask::$ROOT_PASSWORD"
+          ROOT_HASH="$(printf '%s' "$ROOT_PASSWORD" | openssl passwd -6 -stdin)"
+          unset ROOT_PASSWORD
+          if [[ ! "$ROOT_HASH" =~ ^\$6\$[A-Za-z0-9./]+\$[A-Za-z0-9./]+$ ]]; then
+            echo "ERROR: Failed to generate a SHA-512 password hash."
+            exit 1
+          fi
+          echo "::add-mask::$ROOT_HASH"
+          echo "hash=$ROOT_HASH" >> "$GITHUB_OUTPUT"
+
       - name: Configure System, LuCI, Network and Docker Firewall
         shell: bash
         env:
           LAN_IP: ${{ inputs.lan_ip }}
           ENABLE_PPPOE: ${{ inputs.enable_pppoe }}
+          ROOT_PASSWORD_HASH: ${{ steps.rootpass.outputs.hash }}
         run: |
           set -euo pipefail
           ROOT="imagebuilder/files"
           mkdir -p "$ROOT/etc/config" "$ROOT/etc/uci-defaults"
 
+          # Set the root password on first boot using a SHA-512 crypt hash.
+          # The plaintext password is never written into the firmware files.
+          cat > "$ROOT/etc/uci-defaults/97-set-root-password" <<'EOF'
+          #!/bin/sh
+          set -e
+          ROOT_HASH='__ROOT_PASSWORD_HASH__'
+          [ -n "$ROOT_HASH" ] || exit 1
+          [ -s /etc/shadow ] || exit 1
+          grep -q '^root:' /etc/shadow || exit 1
+          sed -i "s|^root:[^:]*:|root:${ROOT_HASH}:|" /etc/shadow
+          grep -Fq "root:${ROOT_HASH}:" /etc/shadow
+          exit 0
+          EOF
+          sed -i "s|__ROOT_PASSWORD_HASH__|${ROOT_PASSWORD_HASH}|g" "$ROOT/etc/uci-defaults/97-set-root-password"
+          chmod 700 "$ROOT/etc/uci-defaults/97-set-root-password"
+
           printf "config core 'main'\n\toption lang 'zh_cn'\n\toption mediaurlbase '/luci-static/argon'\n\toption resourcebase '/luci-static/resources'\n" > "$ROOT/etc/config/luci"
 
           cat > "$ROOT/etc/uci-defaults/98-custom-system" <<'EOF'
           #!/bin/sh
-          set -e
+          # OpenWrt runs this script on first boot. Keep network changes first
+          # so a LuCI/theme setting cannot prevent the requested LAN IP.
 
-          # System settings
-          uci set system.@system[0].hostname='MlhKwrt'
-          uci set system.@system[0].zonename='Asia/Shanghai'
-          uci set system.@system[0].timezone='CST-8'
-          uci commit system
+          LAN_IP='__LAN_IP__'
+          ENABLE_PPPOE='__ENABLE_PPPOE__'
 
-          # LuCI language and Argon theme
-          uci set luci.main.lang='zh_cn'
-          uci set luci.main.mediaurlbase='/luci-static/argon'
-          uci set luci.themes.Argon='/luci-static/argon'
-          uci commit luci
-
-          # Build-time LAN IPv4 address
+          # Apply LAN IPv4 settings.
+          uci -q set network.lan=interface
           uci set network.lan.proto='static'
-          uci set network.lan.ipaddr='__LAN_IP__'
+          uci set network.lan.ipaddr="$LAN_IP"
           uci set network.lan.netmask='255.255.255.0'
+          uci commit network || exit 1
 
-          # Optional PPPoE WAN. The ISP username/password are entered
-          # by the user in LuCI after the first boot.
-          if [ '__ENABLE_PPPOE__' = 'true' ]; then
-              uci set network.wan.proto='pppoe'
+          # Optional PPPoE WAN; credentials are entered later in LuCI.
+          if [ "$ENABLE_PPPOE" = 'true' ]; then
+              uci set network.wan.proto='pppoe' || exit 1
+              uci commit network || exit 1
           fi
 
-          uci commit network
+          # System settings.
+          uci set system.@system[0].hostname='MlhKwrt' || true
+          uci set system.@system[0].zonename='Asia/Shanghai' || true
+          uci set system.@system[0].timezone='CST-8' || true
+          uci commit system || true
+
+          # LuCI language and Argon asset path. Do not write a nonexistent
+          # luci.themes section: the build creates luci.main only.
+          uci set luci.main.lang='zh_cn' || true
+          uci set luci.main.mediaurlbase='/luci-static/argon' || true
+          uci commit luci || true
+
           exit 0
           EOF
           sed -i "s/__LAN_IP__/${LAN_IP}/g; s/__ENABLE_PPPOE__/${ENABLE_PPPOE}/g" "$ROOT/etc/uci-defaults/98-custom-system"
@@ -256,7 +309,7 @@ jobs:
           # Convert SquashFS EFI image to PVE native QCOW2 format
           qemu-img convert -f raw -O qcow2 "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.qcow2"
 
-          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nPPPoE: %s\nArgon: %s\nPartExp: %s\nDocker: %s\n" \
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nPPPoE: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s\nPartExp: %s\nDocker: %s\n" \
             "$VERSION" "${{ inputs.lan_ip }}" "${{ inputs.enable_pppoe }}" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
           sha256sum \
