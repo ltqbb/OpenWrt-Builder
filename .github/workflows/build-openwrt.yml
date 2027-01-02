@@ -28,6 +28,16 @@ on:
         required: true
         type: boolean
         default: true
+      enable_pppoe:
+        description: "Enable PPPoE on WAN (enter ISP credentials in LuCI after first boot)"
+        required: true
+        type: boolean
+        default: false
+      lan_ip:
+        description: "LAN IPv4 address (e.g. 192.168.10.1)"
+        required: true
+        type: string
+        default: "192.168.1.1"
 
 permissions:
   contents: read
@@ -42,9 +52,11 @@ jobs:
         env:
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
           INPUT_VERSION: ${{ inputs.openwrt_version }}
+          LAN_IP: ${{ inputs.lan_ip }}
         run: |
           set -euo pipefail
           [[ "$ROOTFS_SIZE" =~ ^[0-9]+$ ]] && (( ROOTFS_SIZE >= 512 && ROOTFS_SIZE <= 32768 ))
+          python3 -c 'import ipaddress, os; ip=ipaddress.IPv4Address(os.environ["LAN_IP"]); assert not ip.is_unspecified and not ip.is_multicast and not ip.is_loopback, "LAN_IP must be a usable unicast IPv4 address"'
           if [[ "$INPUT_VERSION" != "latest" ]]; then
             [[ "$INPUT_VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-rc[0-9]+)?$ ]] || {
               echo "ERROR: Invalid version format '$INPUT_VERSION'."
@@ -152,8 +164,11 @@ jobs:
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
-      - name: Configure System, LuCI, Argon Theme and Docker Firewall
+      - name: Configure System, LuCI, Network and Docker Firewall
         shell: bash
+        env:
+          LAN_IP: ${{ inputs.lan_ip }}
+          ENABLE_PPPOE: ${{ inputs.enable_pppoe }}
         run: |
           set -euo pipefail
           ROOT="imagebuilder/files"
@@ -163,17 +178,35 @@ jobs:
 
           cat > "$ROOT/etc/uci-defaults/98-custom-system" <<'EOF'
           #!/bin/sh
+          set -e
+
+          # System settings
           uci set system.@system[0].hostname='MlhKwrt'
           uci set system.@system[0].zonename='Asia/Shanghai'
           uci set system.@system[0].timezone='CST-8'
           uci commit system
 
+          # LuCI language and Argon theme
           uci set luci.main.lang='zh_cn'
           uci set luci.main.mediaurlbase='/luci-static/argon'
           uci set luci.themes.Argon='/luci-static/argon'
           uci commit luci
+
+          # Build-time LAN IPv4 address
+          uci set network.lan.proto='static'
+          uci set network.lan.ipaddr='__LAN_IP__'
+          uci set network.lan.netmask='255.255.255.0'
+
+          # Optional PPPoE WAN. The ISP username/password are entered
+          # by the user in LuCI after the first boot.
+          if [ '__ENABLE_PPPOE__' = 'true' ]; then
+              uci set network.wan.proto='pppoe'
+          fi
+
+          uci commit network
           exit 0
           EOF
+          sed -i "s/__LAN_IP__/${LAN_IP}/g; s/__ENABLE_PPPOE__/${ENABLE_PPPOE}/g" "$ROOT/etc/uci-defaults/98-custom-system"
           chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
 
           cat > "$ROOT/etc/uci-defaults/99-custom-docker-fw" <<'EOF'
@@ -197,7 +230,7 @@ jobs:
         run: |
           set -euo pipefail
           cd imagebuilder
-          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe kmod-kvm-intel kmod-kvm-amd kmod-kvm-x86 kmod-fuse kmod-veth kmod-tun ip-full ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
+          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn luci-proto-ppp ppp ppp-mod-pppoe kmod-pppoe kmod-ixgbe kmod-kvm-intel kmod-kvm-amd kmod-kvm-x86 kmod-fuse kmod-veth kmod-tun ip-full ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
           fi
@@ -223,8 +256,8 @@ jobs:
           # Convert SquashFS EFI image to PVE native QCOW2 format
           qemu-img convert -f raw -O qcow2 "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.qcow2"
 
-          printf "OpenWrt: %s\nHostname: MlhKwrt\nArgon: %s\nPartExp: %s\nDocker: %s\n" \
-            "$VERSION" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nPPPoE: %s\nArgon: %s\nPartExp: %s\nDocker: %s\n" \
+            "$VERSION" "${{ inputs.lan_ip }}" "${{ inputs.enable_pppoe }}" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
           sha256sum \
             openwrt-x86-64-generic-squashfs-combined-efi.img.gz \
