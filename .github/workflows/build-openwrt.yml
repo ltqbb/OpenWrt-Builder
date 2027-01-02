@@ -265,3 +265,17 @@ jobs:
             openwrt-x86-64-generic-squashfs-combined-efi.qcow2 \
             openwrt-x86-64-generic-ext4-combined-efi.img.gz > SHA256SUMS-custom.txt
 
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-${{ steps.version.outputs.version }}-x86_64-UEFI
+          path: |
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-ext4-combined-efi.img.gz
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img.gz
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.img
+            imagebuilder/bin/targets/x86/64/openwrt-x86-64-generic-squashfs-combined-efi.qcow2
+            imagebuilder/bin/targets/x86/64/BUILD-INFO.txt
+            imagebuilder/bin/targets/x86/64/SHA256SUMS-custom.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
