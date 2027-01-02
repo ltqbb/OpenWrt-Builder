@@ -18,26 +18,6 @@ on:
           - "25.12.2"
           - "25.12.1"
           - "25.12.0"
-      lan_ip:
-        description: "Custom LAN static IPv4 address (default: 192.168.100.1)"
-        required: false
-        type: string
-        default: "192.168.100.1"
-      enable_pppoe:
-        description: "Enable PPPoE dial-up on WAN"
-        required: true
-        type: boolean
-        default: false
-      pppoe_account:
-        description: "PPPoE username (required when PPPoE is enabled)"
-        required: false
-        type: string
-        default: ""
-      pppoe_password:
-        description: "PPPoE password (required when PPPoE is enabled)"
-        required: false
-        type: string
-        default: ""
       rootfs_size:
         description: "Root partition size in MB (512-32768)"
         required: true
@@ -62,14 +42,9 @@ jobs:
         env:
           ROOTFS_SIZE: ${{ inputs.rootfs_size }}
           INPUT_VERSION: ${{ inputs.openwrt_version }}
-          LAN_IP: ${{ inputs.lan_ip }}
-          ENABLE_PPPOE: ${{ inputs.enable_pppoe }}
-          PPPOE_ACCOUNT: ${{ inputs.pppoe_account }}
-          PPPOE_PASSWORD: ${{ inputs.pppoe_password }}
         run: |
           set -euo pipefail
           [[ "$ROOTFS_SIZE" =~ ^[0-9]+$ ]] && (( ROOTFS_SIZE >= 512 && ROOTFS_SIZE <= 32768 ))
-
           if [[ "$INPUT_VERSION" != "latest" ]]; then
             [[ "$INPUT_VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-rc[0-9]+)?$ ]] || {
               echo "ERROR: Invalid version format '$INPUT_VERSION'."
@@ -79,28 +54,6 @@ jobs:
             MINOR="${BASH_REMATCH[2]}"
             if (( MAJOR < 25 || (MAJOR == 25 && MINOR < 12) )); then
               echo "ERROR: Only OpenWrt 25.12.0 and newer are supported."
-              exit 1
-            fi
-          fi
-
-          IP_TRIMMED=$(echo "$LAN_IP" | xargs)
-          if [[ -n "$IP_TRIMMED" ]]; then
-            [[ "$IP_TRIMMED" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || {
-              echo "ERROR: Invalid LAN IPv4 address '$IP_TRIMMED'."
-              exit 1
-            }
-            IFS='.' read -r o1 o2 o3 o4 <<< "$IP_TRIMMED"
-            for octet in "$o1" "$o2" "$o3" "$o4"; do
-              (( octet >= 0 && octet <= 255 )) || {
-                echo "ERROR: Invalid IPv4 octet in '$IP_TRIMMED'."
-                exit 1
-              }
-            done
-          fi
-
-          if [[ "$ENABLE_PPPOE" == "true" ]]; then
-            if [[ -z "${PPPOE_ACCOUNT// }" || -z "${PPPOE_PASSWORD// }" ]]; then
-              echo "ERROR: PPPoE is enabled, but pppoe_account or pppoe_password is empty."
               exit 1
             fi
           fi
@@ -199,29 +152,14 @@ jobs:
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
-      - name: Configure System, LuCI, Argon Theme, Network and Docker Firewall
+      - name: Configure System, LuCI, Argon Theme and Docker Firewall
         shell: bash
-        env:
-          LAN_IP: ${{ inputs.lan_ip }}
-          ENABLE_PPPOE: ${{ inputs.enable_pppoe }}
-          PPPOE_ACCOUNT: ${{ inputs.pppoe_account }}
-          PPPOE_PASSWORD: ${{ inputs.pppoe_password }}
         run: |
           set -euo pipefail
           ROOT="imagebuilder/files"
           mkdir -p "$ROOT/etc/config" "$ROOT/etc/uci-defaults"
 
           printf "config core 'main'\n\toption lang 'zh_cn'\n\toption mediaurlbase '/luci-static/argon'\n\toption resourcebase '/luci-static/resources'\n" > "$ROOT/etc/config/luci"
-
-          IP_TRIMMED=$(echo "$LAN_IP" | xargs)
-          [[ -z "$IP_TRIMMED" ]] && IP_TRIMMED="192.168.100.1"
-          {
-            printf "LAN_IP=%q\n" "$IP_TRIMMED"
-            printf "ENABLE_PPPOE=%q\n" "$ENABLE_PPPOE"
-            printf "PPPOE_ACCOUNT=%q\n" "$PPPOE_ACCOUNT"
-            printf "PPPOE_PASSWORD=%q\n" "$PPPOE_PASSWORD"
-          } > "$ROOT/etc/config/custom-net-env"
-          chmod 600 "$ROOT/etc/config/custom-net-env"
 
           cat > "$ROOT/etc/uci-defaults/98-custom-system" <<'EOF'
           #!/bin/sh
@@ -236,23 +174,61 @@ jobs:
           uci commit luci
           exit 0
           EOF
-          sed -i 's/^          //' "$ROOT/etc/uci-defaults/98-custom-system"
           chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
 
-          cat > "$ROOT/etc/uci-defaults/99-custom-network" <<'EOF'
+          cat > "$ROOT/etc/uci-defaults/99-custom-docker-fw" <<'EOF'
           #!/bin/sh
-          if [ -f /etc/config/custom-net-env ]; then
-            . /etc/config/custom-net-env
+          uci set firewall.docker_lan_fwd=forwarding
+          uci set firewall.docker_lan_fwd.src='lan'
+          uci set firewall.docker_lan_fwd.dest='docker'
+          uci set firewall.lan_docker_fwd=forwarding
+          uci set firewall.lan_docker_fwd.src='docker'
+          uci set firewall.lan_docker_fwd.dest='lan'
+          uci commit firewall
+          exit 0
+          EOF
+          chmod 755 "$ROOT/etc/uci-defaults/99-custom-docker-fw"
+
+      - name: Build OpenWrt firmware
+        shell: bash
+        env:
+          ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+          INCLUDE_DOCKER: ${{ inputs.include_docker }}
+        run: |
+          set -euo pipefail
+          cd imagebuilder
+          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe kmod-kvm-intel kmod-kvm-amd kmod-kvm-x86 kmod-fuse kmod-veth kmod-tun ip-full ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
+          if [[ "$INCLUDE_DOCKER" == "true" ]]; then
+            PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
           fi
+          make image PROFILE="generic" ROOTFS_PARTSIZE="$ROOTFS_SIZE" PACKAGES="$PACKAGES" FILES="files"
 
-          # Set custom static IPv4 on LAN
-          uci set network.lan.proto='static'
-          uci set network.lan.ipaddr="${LAN_IP:-192.168.100.1}"
-          uci set network.lan.netmask='255.255.255.0'
+      - name: Verify firmware images
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ROOTFS_SIZE: ${{ inputs.rootfs_size }}
+        run: |
+          set -euo pipefail
+          OUT="imagebuilder/bin/targets/x86/64"
+          EXT4_UEFI=$(find "$OUT" -maxdepth 1 -type f -name '*-generic-ext4-combined-efi.img.gz')
+          SQUASH_UEFI=$(find "$OUT" -maxdepth 1 -type f -name '*-generic-squashfs-combined-efi.img.gz')
+          gzip -t "$EXT4_UEFI"
+          gzip -t "$SQUASH_UEFI"
 
-          # Configure PPPoE on WAN if enabled
-          if [ "$ENABLE_PPPOE" = "true" ] && [ -n "$PPPOE_ACCOUNT" ]; then
-            uci set network.wan=interface
-            uci set network.wan.device='eth1'
-            uci set network.wan.proto='pppoe'
-            uci set network.wan.username="$PPPOE_ACCOUNT"
+          cp -f "$EXT4_UEFI" "$OUT/openwrt-x86-64-generic-ext4-combined-efi.img.gz"
+          cp -f "$SQUASH_UEFI" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img.gz"
+          gzip -dc "$SQUASH_UEFI" > "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img"
+
+          # Convert SquashFS EFI image to PVE native QCOW2 format
+          qemu-img convert -f raw -O qcow2 "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.qcow2"
+
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nArgon: %s\nPartExp: %s\nDocker: %s\n" \
+            "$VERSION" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" > "$OUT/BUILD-INFO.txt"
+          cd "$OUT"
+          sha256sum \
+            openwrt-x86-64-generic-squashfs-combined-efi.img.gz \
+            openwrt-x86-64-generic-squashfs-combined-efi.img \
+            openwrt-x86-64-generic-squashfs-combined-efi.qcow2 \
+            openwrt-x86-64-generic-ext4-combined-efi.img.gz > SHA256SUMS-custom.txt
+
