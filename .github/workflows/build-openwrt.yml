@@ -19,22 +19,22 @@ on:
           - "25.12.1"
           - "25.12.0"
       lan_ip:
-        description: "LAN IPv4 address for multi-port mode (default: 192.168.100.1)"
+        description: "Custom LAN static IPv4 address (default: 192.168.100.1)"
         required: false
         type: string
         default: "192.168.100.1"
       enable_pppoe:
-        description: "Enable PPPoE dial-up on WAN (multi-port mode)"
+        description: "Enable PPPoE dial-up on WAN"
         required: true
         type: boolean
         default: false
       pppoe_account:
-        description: "PPPoE username (required if PPPoE is enabled)"
+        description: "PPPoE username (required when PPPoE is enabled)"
         required: false
         type: string
         default: ""
       pppoe_password:
-        description: "PPPoE password (required if PPPoE is enabled)"
+        description: "PPPoE password (required when PPPoE is enabled)"
         required: false
         type: string
         default: ""
@@ -199,7 +199,7 @@ jobs:
           ls imagebuilder/packages/luci-app-partexp*.apk >/dev/null
           ls imagebuilder/packages/luci-i18n-partexp-zh-cn*.apk >/dev/null
 
-      - name: Configure System, Network, PPPoE and Custom 99-custom.sh
+      - name: Configure System, LuCI, Argon Theme, Network and Docker Firewall
         shell: bash
         env:
           LAN_IP: ${{ inputs.lan_ip }}
@@ -215,21 +215,16 @@ jobs:
 
           IP_TRIMMED=$(echo "$LAN_IP" | xargs)
           [[ -z "$IP_TRIMMED" ]] && IP_TRIMMED="192.168.100.1"
-          printf "%s\n" "$IP_TRIMMED" > "$ROOT/etc/config/custom_router_ip.txt"
-
           {
-            printf "enable_pppoe=%q\n" "$([[ "$ENABLE_PPPOE" == "true" ]] && echo "yes" || echo "no")"
-            printf "pppoe_account=%q\n" "$PPPOE_ACCOUNT"
-            printf "pppoe_password=%q\n" "$PPPOE_PASSWORD"
-          } > "$ROOT/etc/config/pppoe-settings"
-          chmod 600 "$ROOT/etc/config/pppoe-settings"
+            printf "LAN_IP=%q\n" "$IP_TRIMMED"
+            printf "ENABLE_PPPOE=%q\n" "$ENABLE_PPPOE"
+            printf "PPPOE_ACCOUNT=%q\n" "$PPPOE_ACCOUNT"
+            printf "PPPOE_PASSWORD=%q\n" "$PPPOE_PASSWORD"
+          } > "$ROOT/etc/config/custom-net-env"
+          chmod 600 "$ROOT/etc/config/custom-net-env"
 
-          cat > "$ROOT/etc/uci-defaults/99-custom.sh" <<'EOF'
+          cat > "$ROOT/etc/uci-defaults/98-custom-system" <<'EOF'
           #!/bin/sh
-          LOGFILE="/etc/config/uci-defaults-log.txt"
-          echo "Starting 99-custom.sh at $(date)" > "$LOGFILE"
-
-          # 1. 基础系统、时区与 LuCI 中文/Argon 主题配置
           uci set system.@system[0].hostname='MlhKwrt'
           uci set system.@system[0].zonename='Asia/Shanghai'
           uci set system.@system[0].timezone='CST-8'
@@ -239,19 +234,25 @@ jobs:
           uci set luci.main.mediaurlbase='/luci-static/argon'
           uci set luci.themes.Argon='/luci-static/argon'
           uci commit luci
+          exit 0
+          EOF
+          sed -i 's/^          //' "$ROOT/etc/uci-defaults/98-custom-system"
+          chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
 
-          # 2. 探测物理网卡列表（兼容 eth* / en*）
-          ifnames=""
-          for iface in /sys/class/net/*; do
-              iface_name=$(basename "$iface")
-              if [ -e "$iface/device" ] && echo "$iface_name" | grep -Eq '^(eth|en)'; then
-                  ifnames="$ifnames $iface_name"
-              fi
-          done
-          ifnames=$(echo "$ifnames" | awk '{$1=$1; print}')
+          cat > "$ROOT/etc/uci-defaults/99-custom-network" <<'EOF'
+          #!/bin/sh
+          if [ -f /etc/config/custom-net-env ]; then
+            . /etc/config/custom-net-env
+          fi
 
-          count=$(echo "$ifnames" | wc -w | tr -d ' ')
-          echo "Detected physical interfaces: $ifnames (count=$count)" >> "$LOGFILE"
+          # Set custom static IPv4 on LAN
+          uci set network.lan.proto='static'
+          uci set network.lan.ipaddr="${LAN_IP:-192.168.100.1}"
+          uci set network.lan.netmask='255.255.255.0'
 
-          # 官方 OpenWrt x86_64 默认第一个接口(eth0)作 LAN，第二个接口(eth1)作 WAN
-          lan_ifname=$(echo "$ifnames" | awk '{print $1}')
+          # Configure PPPoE on WAN if enabled
+          if [ "$ENABLE_PPPOE" = "true" ] && [ -n "$PPPOE_ACCOUNT" ]; then
+            uci set network.wan=interface
+            uci set network.wan.device='eth1'
+            uci set network.wan.proto='pppoe'
+            uci set network.wan.username="$PPPOE_ACCOUNT"
