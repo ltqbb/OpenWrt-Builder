@@ -33,11 +33,6 @@ on:
         required: true
         type: boolean
         default: true
-      enable_pppoe:
-        description: "Enable PPPoE on WAN (enter ISP credentials in LuCI after first boot)"
-        required: true
-        type: boolean
-        default: false
       lan_ip:
         description: "LAN IPv4 address (e.g. 192.168.10.1)"
         required: true
@@ -245,7 +240,6 @@ jobs:
         shell: bash
         env:
           LAN_IP: ${{ inputs.lan_ip }}
-          ENABLE_PPPOE: ${{ inputs.enable_pppoe }}
           ROOT_PASSWORD: ${{ inputs.root_password }}
         run: |
           set -euo pipefail
@@ -297,20 +291,12 @@ jobs:
           # so a LuCI/theme setting cannot prevent the requested LAN IP.
 
           LAN_IP='__LAN_IP__'
-          ENABLE_PPPOE='__ENABLE_PPPOE__'
-
           # Apply LAN IPv4 settings.
           uci -q set network.lan=interface
           uci set network.lan.proto='static'
           uci set network.lan.ipaddr="$LAN_IP"
           uci set network.lan.netmask='255.255.255.0'
           uci commit network || exit 1
-
-          # Optional PPPoE WAN; credentials are entered later in LuCI.
-          if [ "$ENABLE_PPPOE" = 'true' ]; then
-              uci set network.wan.proto='pppoe' || exit 1
-              uci commit network || exit 1
-          fi
 
           # System settings.
           uci set system.@system[0].hostname='MlhKwrt' || true
@@ -326,7 +312,7 @@ jobs:
 
           exit 0
           EOF
-          sed -i "s/__LAN_IP__/${LAN_IP}/g; s/__ENABLE_PPPOE__/${ENABLE_PPPOE}/g" "$ROOT/etc/uci-defaults/98-custom-system"
+          sed -i "s/__LAN_IP__/${LAN_IP}/g" "$ROOT/etc/uci-defaults/98-custom-system"
           chmod 755 "$ROOT/etc/uci-defaults/98-custom-system"
 
           cat > "$ROOT/etc/uci-defaults/99-custom-docker-fw" <<'EOF'
@@ -351,7 +337,7 @@ jobs:
         run: |
           set -euo pipefail
           cd imagebuilder
-          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn luci-proto-ppp ppp ppp-mod-pppoe kmod-pppoe kmod-ixgbe kmod-kvm-intel kmod-kvm-amd kmod-kvm-x86 kmod-fuse kmod-veth kmod-tun ip-full ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
+          PACKAGES="luci luci-ssl luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-theme-argon luci-i18n-argon-config-zh-cn luci-app-partexp luci-i18n-partexp-zh-cn kmod-ixgbe kmod-kvm-intel kmod-kvm-amd kmod-kvm-x86 kmod-fuse kmod-veth kmod-tun ip-full ethtool curl wget-ssl ca-bundle jsonfilter uclient-fetch ucode-mod-math flock coreutils coreutils-timeout parted cfdisk e2fsprogs block-mount fdisk"
           if [[ "$INCLUDE_DOCKER" == "true" ]]; then
             PACKAGES="$PACKAGES dockerd docker containerd runc luci-app-dockerman luci-i18n-dockerman-zh-cn"
           fi
@@ -405,7 +391,9 @@ jobs:
 
             # Install iStore and its declared runtime helpers explicitly. APK
             # still resolves and validates their transitive dependencies.
-            PACKAGES="$PACKAGES quickstart quickstart-netpolicy luci-app-quickstart luci-app-store luci-lib-taskd luci-lib-xterm taskd luci-compat"
+            # Install the Simplified Chinese translation separately; the QuickStart
+            # release archive contains the app/backend APKs but not this language APK.
+            PACKAGES="$PACKAGES quickstart quickstart-netpolicy luci-app-quickstart luci-i18n-quickstart-zh-cn luci-app-store luci-lib-taskd luci-lib-xterm taskd luci-compat"
           fi
           make image PROFILE="generic" ROOTFS_PARTSIZE="$ROOTFS_SIZE" PACKAGES="$PACKAGES" FILES="files"
 
@@ -429,8 +417,8 @@ jobs:
           # Convert SquashFS EFI image to PVE native QCOW2 format
           qemu-img convert -f raw -O qcow2 "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.img" "$OUT/openwrt-x86-64-generic-squashfs-combined-efi.qcow2"
 
-          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nPPPoE: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s\nPartExp: %s\nDocker: %s\nQuickStart: %s\n" \
-            "$VERSION" "${{ inputs.lan_ip }}" "${{ inputs.enable_pppoe }}" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" "${{ steps.quickstart.outputs.version || 'disabled' }}" > "$OUT/BUILD-INFO.txt"
+          printf "OpenWrt: %s\nHostname: MlhKwrt\nLAN IP: %s\nRoot password: custom SHA-512 hash configured (not recorded)\nArgon: %s\nPartExp: %s\nDocker: %s\nQuickStart: %s\nQuickStart language: Simplified Chinese\n" \
+            "$VERSION" "${{ inputs.lan_ip }}" "${{ steps.addons.outputs.argon_ver }}" "${{ steps.addons.outputs.partexp_ver }}" "${{ inputs.include_docker }}" "${{ steps.quickstart.outputs.version || 'disabled' }}" > "$OUT/BUILD-INFO.txt"
           cd "$OUT"
           sha256sum \
             openwrt-x86-64-generic-squashfs-combined-efi.img.gz \
