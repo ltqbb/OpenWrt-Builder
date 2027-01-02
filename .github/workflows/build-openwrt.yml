@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       openwrt_version:
-        description: "OpenWrt version (25.12+ only, default: latest)"
+        description: "Select OpenWrt version (25.12+ only, default: latest)"
         required: true
         type: choice
         default: "latest"
